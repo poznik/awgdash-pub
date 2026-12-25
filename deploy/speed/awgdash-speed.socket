@@ -1,0 +1,16 @@
+[Unit]
+Description=awgdash speed control
+Requires=awgdash-speed-expire.timer
+After=awgdash-speed-expire.timer
+
+[Socket]
+ListenStream=/run/awgdash-speed.sock
+SocketUser=root
+SocketGroup=awgdash
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -113,7 +113,7 @@ func TestDevicePageHasActions(t *testing.T) {
 func TestDeviceFormShowsRealDefaults(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
-	if err := e.store.SetInterfaceDefaults(ctx, e.iface.ID, "10.40.0.1", 21, "0.0.0.0/0"); err != nil {
+	if err := e.store.SetInterfaceDefaults(ctx, e.iface.ID, "10.77.0.1", 21, "0.0.0.0/0"); err != nil {
 		t.Fatal(err)
 	}
 	id, _, err := e.store.CreateUser(ctx, store.User{Name: "Подсказки", MaxDevices: 5})
@@ -127,7 +127,7 @@ func TestDeviceFormShowsRealDefaults(t *testing.T) {
 		t.Fatal("в форме снова стоит «как на интерфейсе» вместо значения")
 	}
 	// Без JS форма показывает значения интерфейса, отмеченного по умолчанию, и типа «телефон».
-	for _, want := range []string{`placeholder="10.40.0.1"`, `placeholder="1280"`, `placeholder="21"`, `placeholder="0.0.0.0/0"`} {
+	for _, want := range []string{`placeholder="10.77.0.1"`, `placeholder="1280"`, `placeholder="21"`, `placeholder="0.0.0.0/0"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("в форме нет %s", want)
 		}
@@ -152,7 +152,7 @@ func TestDeviceFormShowsRealDefaults(t *testing.T) {
 
 	// Форма правки показывает то же самое, причём для роутера — его собственные значения:
 	// иначе рядом стояли бы две формы с разными ответами на один вопрос.
-	if err := e.store.SetInterfaceDefaults(ctx, e.iface.ID, "10.40.0.1", 21, "0.0.0.0/0"); err != nil {
+	if err := e.store.SetInterfaceDefaults(ctx, e.iface.ID, "10.77.0.1", 21, "0.0.0.0/0"); err != nil {
 		t.Fatal(err)
 	}
 	dev, err := e.hub.CreateDevice(ctx, hub.NewDevice{UserID: id, InterfaceID: e.iface.ID, Name: "Роутер дома", Preset: store.PresetRouter})
@@ -160,7 +160,7 @@ func TestDeviceFormShowsRealDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, body = e.get(t, "/devices/"+itoa(dev.ID))
-	for _, want := range []string{`placeholder="10.40.0.1"`, `placeholder="1280"`, `placeholder="25"`, `placeholder="интернет без локальных сетей, плюс 10.20.0.0/16"`} {
+	for _, want := range []string{`placeholder="10.77.0.1"`, `placeholder="1280"`, `placeholder="25"`, `placeholder="интернет без локальных сетей, плюс 10.20.0.0/16"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("на странице устройства нет %s", want)
 		}
@@ -197,11 +197,20 @@ func TestTrafficIsShownFromClientSide(t *testing.T) {
 	e.login(t)
 
 	_, body := e.get(t, "/users/"+itoa(uid))
-	if !strings.Contains(body, "Скачано</span><span class=\"meter__val\">"+fmtBytes(down)+" ↓") {
-		t.Fatalf("в карточке устройства скачанное показано не тем числом:\n%s", cut(body, "Скачано", 160))
+	if !strings.Contains(body, "За сутки ↓ ↑") || !strings.Contains(body, fmtBytes(down)+" ↓ · "+fmtBytes(up)+" ↑") {
+		t.Fatalf("в таблице устройств перепутан трафик: %s", cut(body, "volume", 160))
 	}
-	if !strings.Contains(body, "Отдано</span><span class=\"meter__val\">"+fmtBytes(up)+" ↑") {
-		t.Fatalf("в карточке устройства отданное показано не тем числом:\n%s", cut(body, "Отдано", 160))
+
+	// В таблице по дням те же направления. Проверяем порядок колонок и цифр.
+	if _, err := e.store.DB().ExecContext(ctx, `INSERT INTO traffic_1h(bucket,peer_id,rx,tx) VALUES (?,?,?,?)`,
+		now.Add(-time.Hour).Truncate(time.Hour).Unix(), peerID, up, down); err != nil {
+		t.Fatal(err)
+	}
+	_, devicePage := e.get(t, "/devices/"+itoa(dev.ID))
+	_, days, ok := strings.Cut(devicePage, "скачано ↓</th>")
+	values := strings.Join(strings.Fields(days), " ")
+	if !ok || !strings.Contains(days, "отдано ↑</th>") || !strings.Contains(values, fmtBytes(down)+`</td> <td class="num">`+fmtBytes(up)+`</td>`) {
+		t.Fatal("перепутаны итоги по дням")
 	}
 
 	// Портал говорит людям то же самое.
@@ -263,7 +272,7 @@ func TestObservedServerIsNotOfferedForDevice(t *testing.T) {
 	if err := e.store.UpdateUser(ctx, u); err != nil {
 		t.Fatal(err)
 	}
-	_, body := e.get(t, "/users/"+itoa(id))
+	_, body := e.get(t, "/users/"+itoa(id)+"?tab=access")
 	if !strings.Contains(body, `value="`+itoa(hubIf)+`" checked`) {
 		t.Fatal("отмеченный наблюдаемый интерфейс пропал из настроек доступа")
 	}

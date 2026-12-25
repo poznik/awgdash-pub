@@ -19,6 +19,8 @@ import (
 // раз шёл трафик (ноль, если история не сохранилась).
 func (s *Server) deviceSay(d store.Device, ifaceUp bool, growth uint64, lastSeen time.Time) (say, level string) {
 	switch {
+	case d.InterfaceArchived:
+		return "интерфейс в архиве", ""
 	case d.ServerRetired:
 		return "Сервер выведен из парка — это устройство больше не подключится. Заведите новое на живом сервере", "crit"
 	case !d.DeletedAt.IsZero():
@@ -78,6 +80,8 @@ func (s *Server) userSay(u store.User) string {
 // и экран выдачи.
 func (s *Server) deviceShort(d store.Device, ifaceUp bool, growth uint64, lastSeen time.Time) (label, level string) {
 	switch {
+	case d.InterfaceArchived:
+		return "интерфейс в архиве", ""
 	case d.ServerRetired:
 		return "сервер выведен", "crit"
 	case !d.DeletedAt.IsZero():
@@ -107,6 +111,12 @@ func (s *Server) deviceShort(d store.Device, ifaceUp bool, growth uint64, lastSe
 
 // ifaceSay — что происходит на интерфейсе, одной фразой.
 func (s *Server) ifaceSay(det *interfaceDetail) string {
+	if det.Archived() {
+		return "Опрос остановлен. История трафика и устройства сохранены."
+	}
+	if det.Status == "pending" {
+		return "Ожидается обход сервера"
+	}
 	if det.Status == store.StatusGone {
 		return "Интерфейса больше нет на сервере: конфиг сняли, опрашивать нечего. Панель держит его записи, пока их не убрать"
 	}

@@ -55,7 +55,9 @@ type Hub struct {
 	// servers — все узлы парка (локальный и удалённые), см. agent.go.
 	servers *servers
 
-	mu sync.Mutex
+	// Архивирование ждёт уже начатых обходов, выборок и сверок.
+	archiveMu sync.RWMutex
+	mu        sync.Mutex
 	// ifaces — что панель обходит: ключ — идентификатор интерфейса. По имени ключевать нельзя:
 	// одно и то же имя живёт на разных машинах парка (три `awg-hub` между серверами), и карта
 	// по имени оставляла в обходе один интерфейс из трёх — остальные молча переставали
@@ -70,16 +72,19 @@ type Hub struct {
 	peersNow   map[int64]int
 	onlineNow  map[int64]int
 	liveSample map[int64]time.Time // когда интерфейс опрашивался вне очереди
+	sampling   map[int64]bool      // под mu, до фиксации всех данных интерфейса
 	// appliedAt — до какого момента выборки узла уже разобраны: по нему хаб добирает
 	// пропущенное из буфера удалённого узла (FR-10.4).
 	appliedAt map[int64]time.Time
 	started   time.Time
 	// alerts помнит, о чём уже сказано: событие пишется на переходе через порог,
 	// а не на каждой проверке.
-	alerts         map[string]bool
-	nodeDown       bool
-	sampleFailedAt time.Time
-	dirtyAt        time.Time // когда состояние изменилось: копия снимается через debounce
+	alerts          map[string]bool
+	nodeDown        bool
+	sampleFailedAt  time.Time
+	speedMu         sync.Mutex
+	trafficObserver *trafficObserver // под speedMu
+	dirtyAt         time.Time        // когда состояние изменилось: копия снимается через debounce
 }
 
 // New создаёт хаб поверх открытого хранилища и локального узла.
@@ -87,7 +92,8 @@ func New(cfg *config.Config, st *store.Store, n *node.Node, log *slog.Logger) *H
 	return &Hub{Cfg: cfg, Store: st, Node: n, Log: log, ifaces: map[int64]ifaceRef{}, foreignBy: map[int64]string{}, unitState: map[int64]bool{},
 		verifyOK: map[int64]bool{}, peersNow: map[int64]int{}, onlineNow: map[int64]int{},
 		liveSample: map[int64]time.Time{}, appliedAt: map[int64]time.Time{}, alerts: map[string]bool{},
-		servers: newServers(), started: time.Now()}
+		sampling: map[int64]bool{},
+		servers:  newServers(), started: time.Now()}
 }
 
 // Status — сводка для /healthz и страницы наблюдения.
@@ -144,6 +150,7 @@ func (h *Hub) Start(ctx context.Context) error {
 	go h.loop(ctx, time.Minute, "registry", h.LoadServers)
 	go h.loop(ctx, time.Hour, "housekeeping", h.housekeeping)
 	go h.loop(ctx, 5*time.Minute, "alerts", h.alertsLoop)
+	go h.loop(ctx, h.Cfg.SampleEvery, "traffic observation", h.observeTraffic)
 	go h.loop(ctx, time.Minute, "backup", h.backupTick)
 	return nil
 }
@@ -367,15 +374,34 @@ func (h *Hub) discover(ctx context.Context) error {
 }
 
 func (h *Hub) discoverServer(ctx context.Context, srv *Server) error {
-	infos, err := srv.Agent.Discover(ctx)
+	h.archiveMu.RLock()
+	defer h.archiveMu.RUnlock()
+	known, err := h.Store.Interfaces(ctx, srv.ID)
+	if err != nil {
+		return err
+	}
+	skip := make(map[string]bool)
+	for _, i := range known {
+		if i.Archived() {
+			skip[i.Name] = true
+		}
+	}
+	var infos []node.InterfaceInfo
+	if local, ok := srv.Agent.(LocalAgent); ok {
+		infos, err = local.N.DiscoverExcept(ctx, skip)
+	} else {
+		// Удалённый агент отдаёт перечень целиком. Решение об архиве хранит хаб.
+		infos, err = srv.Agent.Discover(ctx)
+	}
 	if err != nil {
 		return err
 	}
 	present := make([]string, 0, len(infos))
 	for _, i := range infos {
+		if skip[i.Name] {
+			continue
+		}
 		present = append(present, i.Name)
-	}
-	for _, i := range infos {
 		id, err := h.Store.UpsertInterface(ctx, srv.ID, i.Name, store.InterfaceFacts{ConfPath: i.ConfPath, Subnet: i.Subnet, ServerAddress: i.Address, ListenPort: i.ListenPort, MTU: i.MTU,
 			ServerPublicKey: i.ServerPublicKey, Obfuscation: i.Obfuscation, IsAWG: i.IsAWG, SaveConfig: i.SaveConfig, UnitActive: i.UnitActive, ConfMtime: i.ConfMtime})
 		if err != nil {
@@ -437,6 +463,8 @@ func (h *Hub) noteGone(ctx context.Context, srv *Server, present []string) {
 // только для интерфейса, которого больше нет на сервере: живой убирать незачем — для этого есть
 // режим observe (FR-1.9).
 func (h *Hub) ForgetInterface(ctx context.Context, id int64, actor, ip string) (store.ServerBelongings, error) {
+	h.archiveMu.Lock()
+	defer h.archiveMu.Unlock()
 	iface, err := h.Interface(ctx, id)
 	if err != nil {
 		return store.ServerBelongings{}, err
@@ -653,9 +681,18 @@ func (h *Hub) ifaceName(id int64) string {
 }
 
 func (h *Hub) sampleOne(ctx context.Context, id int64) error {
+	h.archiveMu.RLock()
+	defer h.archiveMu.RUnlock()
 	h.mu.Lock()
 	ref := h.ifaces[id]
 	name, serverID := ref.Name, ref.ServerID
+	// Совмещаем внеочередной и фоновый опрос одного интерфейса до чтения курсора.
+	if h.sampling[id] {
+		h.mu.Unlock()
+		return nil
+	}
+	h.sampling[id] = true
+	defer func() { h.mu.Lock(); delete(h.sampling, id); h.mu.Unlock() }()
 	since := h.appliedAt[id]
 	h.mu.Unlock()
 	if name == "" {
@@ -666,7 +703,9 @@ func (h *Hub) sampleOne(ctx context.Context, id int64) error {
 	// клиента и роняли выборку насовсем (буфер растёт, ответ ещё больше, и так по кругу).
 	// Восстанавливаем курсор из БД: докуда разобрано, видно по времени последней выборки.
 	if since.IsZero() {
-		if at, err := h.Store.LastSampleAt(ctx, id); err == nil && !at.IsZero() {
+		if at, err := h.Store.LastSampleAt(ctx, id); err != nil {
+			return err
+		} else if !at.IsZero() {
 			since = at
 			h.mu.Lock()
 			h.appliedAt[id] = at
@@ -686,19 +725,18 @@ func (h *Hub) sampleOne(ctx context.Context, id int64) error {
 	applied := 0
 	var oldest time.Time
 	for _, s := range buffered {
-		if s.Interface != name {
+		if s.Interface != name || !s.At.After(since) {
 			continue
 		}
-		if err := h.applySample(ctx, serverID, id, name, s.At, s.Peers, s.InConf); err != nil {
+		stamp := store.Snapshot{At: s.At, Source: "node:" + s.Generation, Sequence: s.Sequence}
+		if err := h.applySample(ctx, serverID, id, name, stamp, s.Peers, s.InConf); err != nil {
 			return err
 		}
 		applied++
+		since = s.At
 		if oldest.IsZero() || s.At.Before(oldest) {
 			oldest = s.At
 		}
-		h.mu.Lock()
-		h.appliedAt[id] = s.At
-		h.mu.Unlock()
 	}
 	if applied > 1 {
 		h.Log.Debug("добраны пропущенные выборки", "iface", name, "n", applied)
@@ -717,6 +755,10 @@ func (h *Hub) sampleOne(ctx context.Context, id int64) error {
 		return nil
 	}
 
+	// На узле без новых выборок нельзя подставлять время хаба вместо времени сборщика.
+	if _, local := agent.(LocalAgent); !local {
+		return nil
+	}
 	_, peers, err := agent.Dump(ctx, name)
 	if err != nil {
 		return err
@@ -727,12 +769,12 @@ func (h *Hub) sampleOne(ctx context.Context, id int64) error {
 			inConf = append(inConf, p.PublicKey)
 		}
 	}
-	return h.applySample(ctx, serverID, id, name, time.Now(), peers, inConf)
+	return h.applySample(ctx, serverID, id, name, store.Snapshot{At: time.Now(), Source: "local"}, peers, inConf)
 }
 
 // applySample записывает одну выборку интерфейса: дельты, состояния, события. Время берётся
 // из самой выборки — так буфер узла ложится в историю там, где он был снят, а не «сейчас».
-func (h *Hub) applySample(ctx context.Context, serverID, ifaceID int64, name string, at time.Time, peers []awg.PeerDump, inConf []string) error {
+func (h *Hub) applySample(ctx context.Context, serverID, ifaceID int64, name string, stamp store.Snapshot, peers []awg.PeerDump, inConf []string) error {
 	inConfSet := make(map[string]bool, len(inConf))
 	for _, k := range inConf {
 		inConfSet[k] = true
@@ -742,18 +784,25 @@ func (h *Hub) applySample(ctx context.Context, serverID, ifaceID int64, name str
 		samples = append(samples, store.PeerSample{PublicKey: p.PublicKey, AllowedIPs: strings.Join(p.AllowedIPs, ", "),
 			HasPSK: p.HasPSK, InConf: inConfSet[p.PublicKey], Endpoint: p.Endpoint, LastHandshake: p.LatestHandshake, Rx: p.Rx, Tx: p.Tx})
 	}
-	res, err := h.Store.ApplySample(ctx, ifaceID, at, samples, OnlineThreshold)
-	if err != nil {
+	stamp.MaxGap = 3 * h.Cfg.SampleEvery
+	stamp.TrafficLocation, _ = time.LoadLocation(h.Cfg.TZ)
+	res, err := h.Store.ApplySnapshot(ctx, ifaceID, stamp, samples, OnlineThreshold)
+	if err != nil || res.Ignored {
 		return err
 	}
 	h.mu.Lock()
+	h.appliedAt[ifaceID] = stamp.At
 	h.peersNow[ifaceID] = res.Peers
 	h.onlineNow[ifaceID] = res.Online
 	h.mu.Unlock()
 	h.noteFirstOnline(ctx, serverID, ifaceID, res.FirstOnline)
+	if res.Gap != "" {
+		h.Store.AddEvent(ctx, store.Event{Kind: "sample_gap", Severity: "warn", ServerID: serverID, InterfaceID: ifaceID,
+			Message: fmt.Sprintf("%s — %s. Расход за разрыв не начислен", name, res.Gap)})
+	}
 	if res.Resets > 0 {
 		h.Store.AddEvent(ctx, store.Event{Kind: "counters_reset", ServerID: serverID, InterfaceID: ifaceID,
-			Message: fmt.Sprintf("%s: сброс счётчиков у %d пиров (рестарт интерфейса или пересоздание пира)", name, res.Resets)})
+			Message: fmt.Sprintf("%s: сброс счётчиков у %d пиров. Для сброшенных направлений установлена новая база", name, res.Resets)})
 	}
 	return nil
 }
@@ -807,6 +856,8 @@ func (h *Hub) ForeignManagerOf(serverID int64) string {
 
 // verifyAll сверяет обфускацию по каждому интерфейсу каждого узла; смена результата — событие.
 func (h *Hub) verifyAll(ctx context.Context) error {
+	h.archiveMu.RLock()
+	defer h.archiveMu.RUnlock()
 	var firstErr error
 	for _, srv := range h.servers.all() {
 		fm := srv.Agent.ForeignManagerActive(ctx)

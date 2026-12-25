@@ -69,18 +69,18 @@
     area.setAttribute("readonly", "");
     area.style.position = "fixed";
     area.style.opacity = "0";
-    document.body.appendChild(area);
+    (document.querySelector("dialog[open]") || document.body).appendChild(area);
     area.select();
     var ok = false;
     try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
-    document.body.removeChild(area);
+    area.remove();
     return ok;
   }
 
   document.addEventListener("click", function (e) {
     var btn = e.target.closest ? e.target.closest("[data-copy]") : null;
     if (!btn) return;
-    var src = document.querySelector(btn.getAttribute("data-copy"));
+    var src = (btn.closest("dialog") || document).querySelector(btn.getAttribute("data-copy"));
     if (!src) return;
     var text = (src.textContent || "").trim();
     var done = btn.getAttribute("data-copied") || "скопировано";
@@ -145,7 +145,7 @@
 document.addEventListener('click', function (e) {
   var link = e.target.closest('[data-open]');
   if (!link) return;
-  var box = document.querySelector(link.getAttribute('data-open'));
+  var box = (link.closest("dialog") || document).querySelector(link.getAttribute('data-open'));
   if (!box) return;
   e.preventDefault();
   if (box.tagName === 'DETAILS') box.open = true;
@@ -179,7 +179,14 @@ document.addEventListener('click', function (e) {
         var d = Math.abs(pts[i].x - x);
         if (d < dist) { dist = d; best = pts[i]; }
       }
-      tip.innerHTML = '<b>' + best.t + '</b> · ↓ ' + best.d + ' · ↑ ' + best.u;
+      // Имена рядов приходят с графика: у трафика это стрелки, у метрик машины — слова
+      // («процессор», «память · своп»). Ряд без имени (data-up нет) в подсказку не идёт.
+      var dn = fig.getAttribute('data-down') || '↓', un = fig.getAttribute('data-up');
+      tip.textContent = '';
+      var b = document.createElement('b');
+      b.textContent = best.t;
+      tip.appendChild(b);
+      tip.appendChild(document.createTextNode(' · ' + dn + ' ' + best.d + (un ? ' · ' + un + ' ' + best.u : '')));
       var left = (best.x / width) * box.width;
       tip.style.left = left + 'px';
       tip.style.top = '-2px';
@@ -236,5 +243,78 @@ document.addEventListener('click', function (e) {
     if (!t || (t.name !== 'interface_id' && t.name !== 'preset')) return;
     var form = t.closest ? t.closest('form') : null;
     if (form) apply(form);
+  });
+})();
+
+
+// Боковой лист загружает только выбранное устройство по обычной ссылке.
+// При закрытии удаляем из DOM всё содержимое, включая QR и конфиг.
+(function () {
+  "use strict";
+  if (!window.HTMLDialogElement || !window.fetch || !window.AbortController) return;
+  const sheet = document.createElement("dialog");
+  sheet.className = "drawer";
+  sheet.setAttribute("aria-label", "Устройство");
+  const bar = document.createElement("div");
+  bar.className = "drawer-top";
+  const full = document.createElement("a");
+  full.className = "small";
+  full.textContent = "На всю страницу";
+  const close = document.createElement("button");
+  close.className = "btn btn--sm";
+  close.textContent = "Закрыть";
+  close.addEventListener("click", () => sheet.close());
+  bar.append(full, close);
+  const content = document.createElement("div");
+  const toast = document.querySelector("[data-toast]");
+  sheet.append(bar, content);
+  let pending, restore;
+  sheet.addEventListener("close", () => {
+    if (pending) pending.abort();
+    if (restore) restore();
+    restore = null;
+    content.replaceChildren();
+    if (toast) { toast.removeAttribute("data-show"); document.body.append(toast); }
+    sheet.remove();
+  });
+  document.addEventListener("click", async e => {
+    const link = e.target.closest("a[data-sheet],a[data-share],dialog.drawer main a");
+    if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const share = link.hasAttribute("data-share") && document.getElementById("share");
+    if (!share && (link.origin !== location.origin || !/^\/devices\/\d+(?:\/config)?$/.test(link.pathname))) return;
+    e.preventDefault();
+    if (pending) pending.abort();
+    full.href = link.href;
+    sheet.setAttribute("aria-label", share ? "Отправить доступ" : "Устройство");
+    if (!sheet.open) {
+      document.body.append(sheet);
+      if (toast) sheet.append(toast);
+      sheet.showModal();
+    }
+    close.focus();
+    sheet.scrollTop = 0;
+    if (share) {
+      const slot = document.createComment("share");
+      const hidden = share.hidden;
+      share.replaceWith(slot);
+      restore = () => { share.hidden = hidden; slot.replaceWith(share); };
+      content.replaceChildren(share);
+      share.hidden = false;
+      return;
+    }
+    content.textContent = "Загрузка…";
+    const req = pending = new AbortController();
+    try {
+      const r = await fetch(link.href, {signal:req.signal});
+      if (!r.ok || r.redirected) throw new Error("device");
+      const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+      if (req.signal.aborted) return;
+      const main = doc.querySelector("main.page");
+      if (!main) throw new Error("device");
+      content.replaceChildren(main);
+      main.dispatchEvent(new CustomEvent("awgdash:live", {bubbles:true}));
+    } catch (error) {
+      if (!req.signal.aborted) location.assign(link.href);
+    }
   });
 })();

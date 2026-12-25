@@ -400,10 +400,9 @@ func (s *Store) PeerSpeeds(ctx context.Context, peerIDs []int64, window time.Dur
 // суточный буфер заново — на живом парке это десятки мегабайт в одном ответе.
 func (s *Store) LastSampleAt(ctx context.Context, ifaceID int64) (time.Time, error) {
 	var ts sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT MAX(ps.sampled_at) FROM peer_state ps
-		JOIN peers p ON p.id = ps.peer_id WHERE p.interface_id = ?`, ifaceID).Scan(&ts)
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(at_ns) FROM sample_cursor WHERE interface_id = ?`, ifaceID).Scan(&ts)
 	if err != nil || !ts.Valid {
 		return time.Time{}, err
 	}
-	return time.Unix(ts.Int64, 0), nil
+	return time.Unix(0, ts.Int64), nil
 }

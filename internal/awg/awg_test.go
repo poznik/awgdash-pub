@@ -122,6 +122,15 @@ func TestParseDump(t *testing.T) {
 	}
 }
 
+func TestParseDumpRejectsBrokenCounters(t *testing.T) {
+	for _, counters := range []string{"bad\t10", "0\t", "-1\t0", "0\t18446744073709551616"} {
+		_, peers, err := ParseDump("priv\tpub\t51820\toff\npk\t(none)\t(none)\t10.0.0.2/32\t0\t" + counters + "\toff\n")
+		if err == nil || len(peers) != 0 {
+			t.Fatalf("приняты ошибочные счётчики %q", counters)
+		}
+	}
+}
+
 func TestParseDumpPlainWireGuard(t *testing.T) {
 	id, peers, err := ParseDump("priv\tpub\t51820\toff\npk\t(none)\t(none)\t10.0.0.2/32\t0\t0\t0\toff\n")
 	if err != nil || id.IsAWG || id.ListenPort != 51820 || len(peers) != 1 {

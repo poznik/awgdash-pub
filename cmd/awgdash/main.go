@@ -38,6 +38,7 @@ func main() {
 			"  backup   копии: backup now|list|verify|keygen\n"+
 			"  restore  восстановление из копии: restore <файл.age>\n"+
 			"  doctor   проверка окружения\n"+
+			"  prepare-upgrade <БД>  защитить очередь перед остановкой старого хаба\n"+
 			"  version  версия\n", version.Version)
 	}
 	flag.Parse()
@@ -60,6 +61,19 @@ func main() {
 	switch cmd {
 	case "version":
 		fmt.Println("awgdash", version.Version, "api", version.API)
+	case "speed":
+		cfg, err := config.Load()
+		if err != nil {
+			fatal(err)
+		}
+		os.Exit(speedCmd(cfg, flag.Args()[1:]))
+	case "prepare-upgrade":
+		if flag.NArg() != 2 {
+			fatal(errors.New("ожидается путь к БД хаба"))
+		}
+		if err := store.ProtectLegacyQueue(flag.Arg(1)); err != nil {
+			fatal(err)
+		}
 	case "hub", "node":
 		cfg, err := config.Load()
 		if err != nil {

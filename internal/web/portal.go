@@ -31,6 +31,7 @@ type portalData struct {
 	Config  *hub.Config
 	Device  int64
 	Current string
+	Traffic map[int64]trafficPolicyRow
 }
 
 // registerPortal вешает маршруты портала.
@@ -112,7 +113,7 @@ func (s *Server) portalPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	s.render(w, "portal.html", portalData{
 		Brand: s.Brand(),
-		Title: u.Name, CSS: s.portalCSS(), Page: page, Token: r.PathValue("token"),
+		Title: u.Name, CSS: s.portalCSS(), Page: page, Traffic: s.portalTraffic(ctx, u.ID), Token: r.PathValue("token"),
 		Flash: q.Get("ok"), Error: q.Get("err"),
 	})
 }
@@ -137,7 +138,7 @@ func (s *Server) portalDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, "portal.html", portalData{
 		Brand: s.Brand(),
-		Title: cfg.Device.Name, CSS: s.portalCSS(), Page: page, Token: r.PathValue("token"),
+		Title: cfg.Device.Name, CSS: s.portalCSS(), Page: page, Traffic: s.portalTraffic(ctx, u.ID), Token: r.PathValue("token"),
 		Config: &cfg, Device: cfg.Device.ID, Current: cfg.Endpoint.Label,
 	})
 }

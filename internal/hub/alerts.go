@@ -9,7 +9,6 @@ import (
 	"github.com/poznik/awgdash-pub/internal/hostmetrics"
 	"github.com/poznik/awgdash-pub/internal/humanize"
 	"github.com/poznik/awgdash-pub/internal/store"
-	"github.com/poznik/awgdash-pub/internal/telegram"
 	"github.com/poznik/awgdash-pub/internal/version"
 )
 
@@ -151,6 +150,9 @@ func (h *Hub) checkDrought(ctx context.Context) error {
 		return err
 	}
 	for _, i := range ifaces {
+		if i.Archived() {
+			continue
+		}
 		if !i.UnitActive {
 			continue // о лежащем интерфейсе уже сказано отдельным событием
 		}
@@ -158,24 +160,8 @@ func (h *Hub) checkDrought(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		active, fresh := 0, 0
-		var last time.Time
-		for _, p := range peers {
-			if p.LastHandshake.IsZero() {
-				continue
-			}
-			if time.Since(p.LastHandshake) <= 24*time.Hour {
-				active++
-			}
-			if time.Since(p.LastHandshake) <= droughtWindow {
-				fresh++
-			}
-			if p.LastHandshake.After(last) {
-				last = p.LastHandshake
-			}
-		}
+		active, last, dry := HandshakeDrought(peers, cfg.DroughtMin, time.Now())
 		key := "drought/" + i.Name
-		dry := active >= cfg.DroughtMin && fresh == 0
 		h.mu.Lock()
 		was := h.alerts[key]
 		h.alerts[key] = dry
@@ -209,6 +195,9 @@ func (h *Hub) checkSpikes(ctx context.Context) error {
 		return err
 	}
 	for _, i := range ifaces {
+		if i.Archived() {
+			continue
+		}
 		devices, err := h.Store.DevicesByInterface(ctx, i.ID, false)
 		if err != nil {
 			return err
@@ -253,22 +242,41 @@ func (h *Hub) alertsLoop(ctx context.Context) error {
 	return h.checkSpikes(ctx)
 }
 
-// NotifyStopped прощается перед остановкой: очередь разбирается раз в пятнадцать секунд,
-// а процесс уходит сейчас — поэтому сообщение отправляется напрямую, минуя очередь.
+// NotifyStopped записывает прощание в общую очередь до попытки отправки.
+// Доставка этого сообщения не влияет на результат предыдущих уведомлений.
 func (h *Hub) NotifyStopped(log *slog.Logger) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	msg := "панель остановлена · " + version.Version
-	h.event(ctx, "panel_stopped", "warn", 0, 0, msg)
-	if h.Bot == nil {
+	id, err := h.Store.EnqueueEvent(ctx, store.Event{Kind: "panel_stopped", Severity: "warn", ServerID: h.ServerID, Message: "панель остановлена · " + version.Version})
+	if err != nil {
+		log.Warn("запись события остановки", "err", err)
 		return
 	}
-	if err := h.Bot.Send(ctx, "⚠️ <b>"+telegram.Esc(msg)+"</b>"); err != nil {
-		log.Warn("прощальное сообщение", "err", err)
+	if h.Bot != nil {
+		if err := h.Bot.SendStopped(ctx, id); err != nil {
+			log.Warn("telegram: не удалось подтвердить доставку события остановки")
+		}
 	}
-	// То, что не успело уйти, уже не уйдёт: помечаем очередь, чтобы после перезапуска
-	// не получить пачку сообщений о прошлой жизни.
-	if _, err := h.Store.SkipEventsBefore(ctx, time.Now()); err != nil {
-		log.Warn("закрытие очереди событий", "err", err)
+}
+
+// HandshakeDrought — единая проверка для оповещений, обзора и страницы узла.
+// По одним рукопожатиям нельзя установить причину отсутствия связи.
+func HandshakeDrought(peers []store.PeerRow, minimum int, now time.Time) (active int, last time.Time, dry bool) {
+	fresh := 0
+
+	for _, p := range peers {
+		if p.LastHandshake.IsZero() {
+			continue
+		}
+		if now.Sub(p.LastHandshake) <= 24*time.Hour {
+			active++
+		}
+		if now.Sub(p.LastHandshake) <= droughtWindow {
+			fresh++
+		}
+		if p.LastHandshake.After(last) {
+			last = p.LastHandshake
+		}
 	}
+	return active, last, active >= minimum && fresh == 0 && !last.IsZero()
 }

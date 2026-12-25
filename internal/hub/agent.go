@@ -177,7 +177,7 @@ func (h *Hub) Agent(serverID int64) (Agent, error) {
 
 // AgentForInterface — узел, на котором живёт интерфейс.
 func (h *Hub) AgentForInterface(ctx context.Context, ifaceID int64) (Agent, store.Interface, error) {
-	iface, err := h.Interface(ctx, ifaceID)
+	iface, err := h.activeInterface(ctx, ifaceID)
 	if err != nil {
 		return nil, iface, err
 	}

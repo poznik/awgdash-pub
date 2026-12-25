@@ -295,7 +295,7 @@ func (c *Client) Samples(ctx context.Context, since time.Time, limit int) ([]nod
 	path := "/v1/samples"
 	q := ""
 	if !since.IsZero() {
-		q = "?since=" + strconv.FormatInt(since.Unix(), 10)
+		q = "?since=" + strconv.FormatInt(since.Unix(), 10) + "&since_ns=" + strconv.FormatInt(since.UnixNano(), 10)
 	}
 	if limit > 0 {
 		sep := "?"

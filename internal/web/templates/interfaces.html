@@ -4,34 +4,36 @@
 
 {{if .Selected}}
 {{with .Selected}}
-  <a class="btn btn--sm back-link" href="/servers/{{$.ServerSlug}}">← {{$.ServerTitle}}</a>
+  <a class="btn btn--sm back-link" href="/servers/{{$.ServerSlug}}">← {{flag $.ServerCountry}} {{$.ServerTitle}}</a>
   {{template "flash" $}}
 
   <section class="card mt">
     <div class="card__head">
-      <span class="ico{{if eq .Status "gone"}} ico--warn{{else if not .UnitActive}} ico--crit{{else if eq .Mode "own"}} ico--ok{{end}}"><svg><use href="#i-server"/></svg></span>
+      <span class="ico{{if .Archived}}{{else if eq .Status "gone"}} ico--warn{{else if not .UnitActive}} ico--crit{{else if eq .Mode "own"}} ico--ok{{end}}"><svg><use href="#i-server"/></svg></span>
       <span class="card__who">
         <h1 class="who__name mono">{{.Name}}</h1>
         <span class="row__sub">{{$.IfaceSay}}</span>
       </span>
-      <span class="pill{{if eq .Status "gone"}} pill--warn{{else if not .UnitActive}} pill--crit{{else if eq .Mode "own"}} pill--ok{{end}} push">
-        <span class="dot{{if eq .Status "gone"}} dot--warn{{else if not .UnitActive}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
-        {{if eq .Status "gone"}}исчез с сервера{{else if not .UnitActive}}не поднят{{else if eq .Mode "own"}}управление{{else}}наблюдение{{end}}
+      <span class="pill{{if .Archived}}{{else if eq .Status "gone"}} pill--warn{{else if not .UnitActive}} pill--crit{{else if eq .Mode "own"}} pill--ok{{end}} push">
+        <span class="dot{{if .Archived}}{{else if eq .Status "gone"}} dot--warn{{else if not .UnitActive}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
+        {{if .Archived}}в архиве{{else if eq .Status "gone"}}исчез с сервера{{else if not .UnitActive}}не поднят{{else if eq .Mode "own"}}управление{{else}}наблюдение{{end}}
       </span>
     </div>
     <div class="card__foot">
       <span class="pill mono">{{.Subnet}}</span>
       <span class="pill mono">udp/{{.ListenPort}}</span>
       <span class="pill">MTU {{.MTU}}</span>
+      {{if not .Archived}}
       {{if deref .LastVerifyOK}}<span class="pill pill--ok">обфускация сходится</span>{{else}}<span class="pill pill--crit">обфускация расходится</span>{{end}}
       {{if .Unassigned}}<span class="pill pill--warn">{{plural .Unassigned "пир" "пира" "пиров"}} без владельца</span>{{end}}
       <span class="row__val push">сверка {{age .LastVerifiedAt}} назад</span>
+      {{end}}
     </div>
   </section>
 
   <div class="cols mt">
     <div class="stack">
-      <div data-live="/live/interfaces/{{.ID}}">{{template "live-interface" $}}</div>
+      {{if not .Archived}}<div data-live="/live/interfaces/{{.ID}}">{{template "live-interface" $}}</div>{{end}}
 
       <section class="card">
         <div class="card__head">
@@ -49,6 +51,7 @@
       </section>
 
       {{template "peers-table" $}}
+      {{if not .Archived}}
 
       <details class="card">
         <summary class="card__title">Адреса входа</summary>
@@ -86,9 +89,27 @@
         </form>
         <p class="small muted">Несколько адресов — через запятую; DNS принимается только адресами. MTU и обфускация приходят с интерфейса, панель их не меняет.</p>
       </details>
+      {{end}}
     </div>
 
     <aside class="stack">
+      <section class="card">
+        <div class="card__head"><h2 class="card__title">{{if .Archived}}Интерфейс в архиве{{else}}Архивирование{{end}}</h2></div>
+        {{if .Archived}}
+        <p class="card__say">После возврата панель снова проверит интерфейс на сервере. Сам туннель останется в прежнем состоянии.</p>
+        <form method="post" action="/interfaces/{{.ID}}/restore" class="mt-xs">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="btn btn--sm" type="submit">Вернуть из архива</button>
+        </form>
+        {{else}}
+        <p class="card__say">Панель остановит опрос и выдачу конфигов. Устройства и история останутся доступны. Работающий туннель продолжит передавать трафик.</p>
+        <form method="post" action="/interfaces/{{.ID}}/archive" class="mt-xs">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="btn btn--sm" type="submit" onclick="return confirm('Отправить {{.Name}} в архив? Панель перестанет следить за интерфейсом и управлять пирами.')">В архив</button>
+        </form>
+        {{end}}
+      </section>
+      {{if not .Archived}}
       {{if eq .Status "gone"}}
       <section class="card card--warn">
         <div class="card__head"><h2 class="card__title">Интерфейса нет на сервере</h2></div>
@@ -173,6 +194,7 @@
           {{range .Obf}}<div class="row"><span class="row__main"><span class="row__name mono">{{.Key}}</span></span><span class="row__val mono small">{{.Value}}</span></div>{{end}}
         </div>
       </details>
+      {{end}}
     </aside>
   </div>
 {{end}}
@@ -182,9 +204,9 @@
   <div class="rows card card--flat mt">
     {{range .Interfaces}}
     <a class="row" href="/interfaces/{{.ID}}">
-      <span class="dot{{if not .UnitActive}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
+      <span class="dot{{if .Archived}}{{else if not .UnitActive}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
       <span class="row__main"><span class="row__name mono">{{.Name}}</span><span class="row__sub">{{.Subnet}} · udp/{{.ListenPort}} · {{if eq .Mode "own"}}управление{{else}}наблюдение{{end}}</span></span>
-      <span class="row__val">{{if .UnitActive}}поднят{{else}}не поднят{{end}}</span>
+      <span class="row__val">{{if .Archived}}в архиве{{else if .UnitActive}}поднят{{else}}не поднят{{end}}</span>
     </a>
     {{else}}
     <p class="muted">Интерфейсов пока нет.</p>
@@ -245,7 +267,7 @@
           <td class="mono">{{age .LastHandshake}}</td>
           <td class="num">{{bytes .Tx24}} / {{bytes .Rx24}}</td>
           <td>
-            {{if not .Device}}
+            {{if and (not .Device) (not $.Selected.Archived)}}
             <form method="post" action="/interfaces/{{$.Selected.ID}}/adopt" class="btns">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               <input type="hidden" name="public_key" value="{{.PublicKey}}">
@@ -271,7 +293,7 @@
     <span class="small muted">сортировка по свежести хендшейка</span>
   </div>
   {{end}}
-  {{if .Unassigned}}
+  {{if and .Unassigned (not .Archived)}}
   <p class="small muted mt-xs">У пиров без владельца панель не знает приватного ключа: конфиг им не выдать, но привязка к пользователю покажет, чей это трафик.</p>
   {{end}}
 </section>

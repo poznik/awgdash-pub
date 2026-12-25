@@ -44,7 +44,7 @@ func (h *Hub) MoveDevices(ctx context.Context, req MoveRequest) (store.MoveResul
 	if err != nil {
 		return store.MoveResult{}, fmt.Errorf("новый владелец не найден")
 	}
-	res, err := h.Store.MoveDevices(ctx, req.DeviceIDs, req.ToUserID, store.MoveOptions{RaiseLimit: req.RaiseLimit})
+	res, err := h.moveWithoutSpeed(ctx, req)
 	if err != nil {
 		return res, err
 	}

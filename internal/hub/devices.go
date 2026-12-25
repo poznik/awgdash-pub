@@ -35,7 +35,7 @@ type NewDevice struct {
 // В режиме observe запись не выполняется: устройство появляется в БД и встанет на интерфейс при
 // переходе в own — так соблюдается правило «на интерфейсе один писатель».
 func (h *Hub) CreateDevice(ctx context.Context, req NewDevice) (store.Device, error) {
-	iface, err := h.Interface(ctx, req.InterfaceID)
+	iface, err := h.activeInterface(ctx, req.InterfaceID)
 	if err != nil {
 		return store.Device{}, err
 	}
@@ -81,9 +81,20 @@ func (h *Hub) CreateDevice(ctx context.Context, req NewDevice) (store.Device, er
 		return store.Device{}, err
 	}
 	dev.ID = id
+	// Устройство уже в БД — дальше запись и откат идут до конца, даже если запрос отменён.
+	// На отменённом контексте запроса (человек закрыл вкладку портала, телефон ушёл в фон)
+	// не вставал пир, а следом молча не удавался и откат: в БД оставалось «активное» устройство
+	// без пира, человек скачивал конфиг, который не подключался.
+	ctx, cancel := detachedWrite(ctx)
+	defer cancel()
 	if err := h.applyDevice(ctx, iface, dev); err != nil {
+		h.Log.Warn("пир нового устройства не встал", "interface", iface.Name, "device", id, "address", addr, "err", err)
 		// Пир не встал — устройства в БД быть не должно: адрес и имя освобождаются.
-		if delErr := h.Store.DeleteDevice(ctx, id); delErr == nil {
+		if delErr := h.Store.DeleteDevice(ctx, id); delErr != nil {
+			h.Log.Error("откат нового устройства не удался", "interface", iface.Name, "device", id, "err", delErr)
+			h.event(ctx, "device_orphaned", "crit", iface.ID, id, fmt.Sprintf(
+				"устройство «%s» (%s) осталось в панели без пира на %s — удалите его или сверьте интерфейс", dev.Name, addr, iface.Name))
+		} else {
 			h.Store.PurgeDeleted(ctx, 0)
 		}
 		return store.Device{}, err
@@ -101,16 +112,20 @@ func (h *Hub) SetDeviceStatus(ctx context.Context, id int64, status, actor, ip s
 	if err != nil {
 		return err
 	}
+	iface, err := h.activeInterface(ctx, dev.InterfaceID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := detachedWrite(ctx)
+	defer cancel()
 	if err := h.Store.SetDeviceStatus(ctx, id, status); err != nil {
 		return err
 	}
 	dev.Status = status
-	iface, err := h.Interface(ctx, dev.InterfaceID)
-	if err != nil {
-		return err
-	}
 	if err := h.applyDevice(ctx, iface, dev); err != nil {
-		h.Store.SetDeviceStatus(ctx, id, invertStatus(status))
+		if rbErr := h.Store.SetDeviceStatus(ctx, id, invertStatus(status)); rbErr != nil {
+			h.Log.Error("откат статуса устройства не удался", "interface", iface.Name, "device", id, "err", rbErr)
+		}
 		return err
 	}
 	h.audit(ctx, actor, "device."+status, "device", id, ip, map[string]any{"name": dev.Name, "interface": iface.Name})
@@ -123,7 +138,7 @@ func (h *Hub) DeleteDevice(ctx context.Context, id int64, actor, ip string) erro
 	if err != nil {
 		return err
 	}
-	iface, err := h.Interface(ctx, dev.InterfaceID)
+	iface, err := h.activeInterface(ctx, dev.InterfaceID)
 	if err != nil {
 		return err
 	}
@@ -144,7 +159,7 @@ func (h *Hub) RotateKeys(ctx context.Context, id int64, actor, ip string) (store
 	if err != nil {
 		return store.Device{}, err
 	}
-	iface, err := h.Interface(ctx, dev.InterfaceID)
+	iface, err := h.activeInterface(ctx, dev.InterfaceID)
 	if err != nil {
 		return store.Device{}, err
 	}
@@ -244,7 +259,7 @@ func (h *Hub) DeviceConfig(ctx context.Context, deviceID int64, endpointLabel, a
 	if err != nil {
 		return Config{}, err
 	}
-	iface, err := h.Interface(ctx, dev.InterfaceID)
+	iface, err := h.activeInterface(ctx, dev.InterfaceID)
 	if err != nil {
 		return Config{}, err
 	}
@@ -280,11 +295,11 @@ func (h *Hub) DeviceConfig(ctx context.Context, deviceID int64, endpointLabel, a
 
 // ReconcileInterface приводит интерфейс к желаемому состоянию из БД (SPEC §4.3).
 func (h *Hub) ReconcileInterface(ctx context.Context, ifaceID int64, actor, ip string) (node.ReconcileResult, error) {
-	iface, err := h.Interface(ctx, ifaceID)
+	iface, err := h.activeInterface(ctx, ifaceID)
 	if err != nil {
 		return node.ReconcileResult{}, err
 	}
-	if iface.Mode != ModeOwn {
+	if iface.Archived() || iface.Mode != ModeOwn {
 		return node.ReconcileResult{}, fmt.Errorf("интерфейс %s в режиме %s — панель им не владеет", iface.Name, iface.Mode)
 	}
 	desired, err := h.desiredPeers(ctx, iface)
@@ -294,6 +309,11 @@ func (h *Hub) ReconcileInterface(ctx context.Context, ifaceID int64, actor, ip s
 	agent, err := h.Agent(iface.ServerID)
 	if err != nil {
 		return node.ReconcileResult{}, err
+	}
+	if iface.ServerID == h.ServerID && iface.Name == "awg-edge" {
+		if err = h.SyncSpeed(ctx); err != nil {
+			return node.ReconcileResult{}, err
+		}
 	}
 	res, err := agent.Reconcile(ctx, iface.Name, desired, false)
 	if err != nil {
@@ -310,7 +330,7 @@ func (h *Hub) ReconcileInterface(ctx context.Context, ifaceID int64, actor, ip s
 
 // PlanReconcile считает разницу между БД и интерфейсом, ничего не меняя (в том числе в observe).
 func (h *Hub) PlanReconcile(ctx context.Context, ifaceID int64) (node.ReconcileResult, error) {
-	iface, err := h.Interface(ctx, ifaceID)
+	iface, err := h.activeInterface(ctx, ifaceID)
 	if err != nil {
 		return node.ReconcileResult{}, err
 	}
@@ -357,7 +377,7 @@ func peerSpec(d store.Device) awg.PeerSpec {
 
 // applyDevice ставит или снимает пир по текущему состоянию устройства и его владельца.
 func (h *Hub) applyDevice(ctx context.Context, iface store.Interface, d store.Device) error {
-	if iface.Mode != ModeOwn {
+	if iface.Archived() || iface.Mode != ModeOwn {
 		return nil // observe: панель наблюдает, но не пишет
 	}
 	active := d.Active()
@@ -373,6 +393,11 @@ func (h *Hub) applyDevice(ctx context.Context, iface store.Interface, d store.De
 		return err
 	}
 	if active {
+		if iface.ServerID == h.ServerID && iface.Name == "awg-edge" {
+			if err = h.SyncSpeed(ctx); err != nil {
+				return err
+			}
+		}
 		err = agent.ApplyPeer(ctx, iface.Name, peerSpec(d))
 	} else {
 		err = agent.RemovePeer(ctx, iface.Name, d.PublicKey)
@@ -391,7 +416,7 @@ func (h *Hub) applyDevice(ctx context.Context, iface store.Interface, d store.De
 
 // removePeer снимает пир, если панель владеет интерфейсом.
 func (h *Hub) removePeer(ctx context.Context, iface store.Interface, pub string) error {
-	if iface.Mode != ModeOwn || pub == "" {
+	if iface.Archived() || iface.Mode != ModeOwn || pub == "" {
 		return nil
 	}
 	agent, err := h.Agent(iface.ServerID)
@@ -451,6 +476,16 @@ func (h *Hub) eventOn(ctx context.Context, serverID int64, kind, severity string
 	}
 }
 
+// writeTimeout — сколько ждать записи пира и её отката. С запасом на паузы VM хостера:
+// сервер замирал на 25–45 секунд, а `awg show` охранной проверки ждёт вместе с ним.
+const writeTimeout = 90 * time.Second
+
+// detachedWrite — контекст для записи, которую нельзя бросить на полпути: отмена и срок
+// запроса на неё не действуют, остаётся только собственный предел writeTimeout.
+func detachedWrite(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+}
+
 func invertStatus(s string) string {
 	if s == "active" {
 		return "disabled"
@@ -478,7 +513,7 @@ type ModeReadiness struct {
 // live=false берёт последние известные факты из БД и кэша — так страницу можно открывать часто,
 // не дёргая systemctl и awg на каждый показ; live=true спрашивает узел заново.
 func (h *Hub) ModeReadiness(ctx context.Context, ifaceID int64, live bool) (ModeReadiness, error) {
-	iface, err := h.Interface(ctx, ifaceID)
+	iface, err := h.activeInterface(ctx, ifaceID)
 	if err != nil {
 		return ModeReadiness{}, err
 	}
@@ -651,6 +686,9 @@ func (h *Hub) UpdateDevice(ctx context.Context, d store.Device, actor, ip string
 	if err != nil {
 		return err
 	}
+	if before.InterfaceArchived {
+		return fmt.Errorf("интерфейс %s в архиве", before.InterfaceName)
+	}
 	if err := h.Store.UpdateDevice(ctx, d); err != nil {
 		return err
 	}
@@ -672,6 +710,9 @@ func (h *Hub) UpdateDevice(ctx context.Context, d store.Device, actor, ip string
 
 // RestoreDevice достаёт устройство из корзины выключенным (FR-3.4).
 func (h *Hub) RestoreDevice(ctx context.Context, id int64, actor, ip string) error {
+	if dev, err := h.Store.DeviceByID(ctx, id); err == nil && dev.InterfaceArchived {
+		return fmt.Errorf("интерфейс %s в архиве", dev.InterfaceName)
+	}
 	if err := h.Store.RestoreDevice(ctx, id); err != nil {
 		return err
 	}
@@ -704,7 +745,7 @@ func (h *Hub) applyUserDevices(ctx context.Context, userID int64) error {
 // AdoptPeer превращает наблюдаемый, но ничей пир в устройство (FR-1.6). Ключи такого устройства
 // панели неизвестны: конфиг для него не выдать, зато видно, чей он и сколько тратит.
 func (h *Hub) AdoptPeer(ctx context.Context, ifaceID int64, publicKey string, userID int64, name, actor, ip string) (store.Device, error) {
-	iface, err := h.Interface(ctx, ifaceID)
+	iface, err := h.activeInterface(ctx, ifaceID)
 	if err != nil {
 		return store.Device{}, err
 	}

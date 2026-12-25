@@ -294,7 +294,14 @@ func (a *API) samples(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var since time.Time
-	if v := r.URL.Query().Get("since"); v != "" {
+	if v := r.URL.Query().Get("since_ns"); v != "" {
+		ns, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			fail(w, http.StatusBadRequest, fmt.Errorf("since_ns: ожидается время в наносекундах"))
+			return
+		}
+		since = time.Unix(0, ns)
+	} else if v := r.URL.Query().Get("since"); v != "" {
 		sec, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			fail(w, http.StatusBadRequest, fmt.Errorf("since: ожидается unix-время, получено %q", v))

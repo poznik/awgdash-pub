@@ -270,6 +270,29 @@ func TestDisabledKind(t *testing.T) {
 	}
 }
 
+// Удачная копия остаётся в журнале и в чат не идёт, неудачная — идёт.
+func TestBackupOkStaysInJournal(t *testing.T) {
+	f := newFakeAPI(t)
+	b, st := newTestBot(t, f, stubReporter{})
+	ctx := context.Background()
+	old := time.Now().Add(-2 * DigestWindow)
+	st.AddEvent(ctx, store.Event{Kind: "backup_ok", Severity: "info", TS: old, Message: "копия config готова"})
+	st.AddEvent(ctx, store.Event{Kind: "backup_failed", Severity: "crit", TS: old, Message: "копия config не сделана"})
+	if err := b.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.texts(); len(got) != 1 || !strings.Contains(got[0], "не сделана") {
+		t.Fatalf("в чат должна уйти только неудача: %v", got)
+	}
+	pending, err := st.PendingEvents(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("событие осталось в очереди: %d", len(pending))
+	}
+}
+
 // Постороннему бот не отвечает, но записывает попытку в журнал (FR-8.1).
 func TestStrangerGetsSilence(t *testing.T) {
 	f := newFakeAPI(t)

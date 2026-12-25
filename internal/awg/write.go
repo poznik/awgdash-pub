@@ -140,9 +140,53 @@ func backup(path, backupDir string, now time.Time) error {
 		return err
 	}
 	base := filepath.Base(path)
-	dst := filepath.Join(backupDir, fmt.Sprintf("%s.%s", base, now.UTC().Format("20060102T150405.000")))
-	if err := os.WriteFile(dst, body, 0o600); err != nil {
+	stamp := base + "." + now.UTC().Format("20060102T150405.000000000")
+	// Exclusive creation protects previous versions even when clock ticks repeat.
+	existing, err := os.ReadDir(backupDir)
+	if err != nil {
 		return err
+	}
+	next := 0
+	for _, item := range existing {
+		name := item.Name()
+		if name == stamp {
+			next = max(next, 1)
+			continue
+		}
+		suffix, ok := strings.CutPrefix(name, stamp+"-")
+		var index int
+		if ok && len(suffix) == 9 {
+			if _, err := fmt.Sscanf(suffix, "%d", &index); err == nil {
+				next = max(next, index+1)
+			}
+		}
+	}
+	for i := next; ; i++ {
+		name := stamp
+		if i > 0 {
+			name = fmt.Sprintf("%s-%09d", stamp, i)
+		}
+		dst := filepath.Join(backupDir, name)
+		f, openErr := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if os.IsExist(openErr) {
+			continue
+		}
+		if openErr != nil {
+			return openErr
+		}
+		_, writeErr := f.Write(body)
+		if writeErr == nil {
+			writeErr = f.Sync()
+		}
+		closeErr := f.Close()
+		if writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			_ = os.Remove(dst)
+			return writeErr
+		}
+		break
 	}
 	entries, err := os.ReadDir(backupDir)
 	if err != nil {

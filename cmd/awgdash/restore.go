@@ -13,6 +13,7 @@ import (
 	"github.com/poznik/awgdash-pub/internal/backup"
 	"github.com/poznik/awgdash-pub/internal/config"
 	"github.com/poznik/awgdash-pub/internal/node"
+	"github.com/poznik/awgdash-pub/internal/store"
 )
 
 // restoreCmd — `awgdash restore <файл.age>` (SPEC FR-9.5). Единственное место, где панель
@@ -129,6 +130,13 @@ func restoreCmd(cfg *config.Config, args []string) int {
 		return 1
 	}
 
+	for _, p := range plan {
+		if p.to == cfg.DBPath {
+			if err := store.ResetTrafficAfterRestore(ctx, p.src); err != nil {
+				return fail(err)
+			}
+		}
+	}
 	for _, p := range plan {
 		if err := installFile(p, m, rewriteEgress, owner); err != nil {
 			return fail(err)

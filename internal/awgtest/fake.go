@@ -79,6 +79,8 @@ type Fake struct {
 	Containers map[string]bool
 	// SetErr — ошибка, которую возвращает любой `awg set` (проверка отката).
 	SetErr error
+	// OnSet вызывается перед каждым `awg set` — например, чтобы отменить запрос посреди записи.
+	OnSet func()
 	// ObfRuntime подменяет параметры обфускации рантайма (сценарий дрейфа).
 	ObfRuntime map[string]string
 	Calls      []Call
@@ -127,6 +129,9 @@ func (f *Fake) Run(_ context.Context, stdin []byte, name string, args ...string)
 	case len(args) >= 2 && args[0] == "show" && args[1] == "interfaces":
 		return []byte("awg-t0\n"), nil
 	case len(args) >= 1 && args[0] == "set":
+		if f.OnSet != nil {
+			f.OnSet()
+		}
 		if f.SetErr != nil {
 			return nil, f.SetErr
 		}

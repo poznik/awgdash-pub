@@ -519,3 +519,61 @@ func TestCreateDeviceWithoutNameTakesDefault(t *testing.T) {
 		t.Fatalf("после занятого номера устройство названо %q, ожидалось «Устройство 5»", fourth.Name)
 	}
 }
+
+// Запрос отменён посреди записи пира, и запись не удалась: устройство не должно остаться в БД.
+// Прежде откат шёл тем же отменённым контекстом, молча не удавался, и в БД оставалось
+// «активное» устройство без пира.
+func TestCreateDeviceCanceledRequestRollsBack(t *testing.T) {
+	h, f, iface := testHub(t)
+	iface = own(t, h, iface)
+	user, _, _ := h.Store.CreateUser(context.Background(), store.User{Name: "Анна"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.OnSet = cancel
+	f.SetErr = context.Canceled
+	if _, err := h.CreateDevice(ctx, NewDevice{UserID: user, InterfaceID: iface.ID, Name: "Телефон"}); err == nil {
+		t.Fatal("запись не удалась, а устройство создано")
+	}
+	devs, err := h.Store.DevicesByInterface(context.Background(), iface.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devs {
+		if d.Name == "Телефон" && d.DeletedAt.IsZero() {
+			t.Fatalf("устройство осталось в БД без пира: %+v", d)
+		}
+	}
+
+	// Адрес и имя освобождены: повторная попытка получает их же.
+	f.OnSet, f.SetErr = nil, nil
+	dev, err := h.CreateDevice(context.Background(), NewDevice{UserID: user, InterfaceID: iface.ID, Name: "Телефон"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.Address != "10.20.0.2" {
+		t.Fatalf("адрес после отката не освободился: %s", dev.Address)
+	}
+}
+
+// Запрос отменён, но пир встал: устройство создаётся целиком — с аудитом и событием.
+func TestCreateDeviceCanceledRequestCompletes(t *testing.T) {
+	h, f, iface := testHub(t)
+	iface = own(t, h, iface)
+	user, _, _ := h.Store.CreateUser(context.Background(), store.User{Name: "Анна"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.OnSet = cancel
+	dev, err := h.CreateDevice(ctx, NewDevice{UserID: user, InterfaceID: iface.ID, Name: "Телефон"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.Peers[dev.PublicKey]; !ok {
+		t.Fatal("пир не поставлен")
+	}
+	entries, err := h.Store.Audit(context.Background(), store.AuditFilter{Action: "device.create"})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("аудит: %+v, err = %v", entries, err)
+	}
+}

@@ -105,6 +105,19 @@ func (s *Store) MoveDevices(ctx context.Context, ids []int64, toUserID int64, op
 	if len(list) == 0 {
 		return res, fmt.Errorf("все устройства уже принадлежат «%s»", to.Name)
 	}
+	rules, err := getTrafficConfig(ctx, tx)
+	if err != nil {
+		return res, err
+	}
+	for _, m := range list {
+		var server int64
+		if err := tx.QueryRowContext(ctx, "SELECT server_id FROM interfaces WHERE id=?", m.iface).Scan(&server); err != nil {
+			return res, err
+		}
+		if err := rules.validateDevice(m.id, toUserID, server); err != nil {
+			return res, err
+		}
+	}
 	// Порядок переноса задаёт и порядок суффиксов, поэтому он должен быть устойчивым.
 	sort.Slice(list, func(i, j int) bool { return list[i].id < list[j].id })
 

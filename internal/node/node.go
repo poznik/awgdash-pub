@@ -76,6 +76,11 @@ type InterfaceInfo struct {
 // Discover перечисляет конфиги в каталоге и собирает факты по каждому интерфейсу.
 // Ошибка дампа (нет прав, интерфейс не поднят) попадает в DumpError, остальные факты всё равно возвращаются.
 func (n *Node) Discover(ctx context.Context) ([]InterfaceInfo, error) {
+	return n.DiscoverExcept(ctx, nil)
+}
+
+// DiscoverExcept пропускает архив до чтения конфига и обращения к awg.
+func (n *Node) DiscoverExcept(ctx context.Context, skip map[string]bool) ([]InterfaceInfo, error) {
 	entries, err := os.ReadDir(n.ConfDir)
 	if err != nil {
 		return nil, fmt.Errorf("каталог конфигов %s: %w", n.ConfDir, err)
@@ -89,6 +94,9 @@ func (n *Node) Discover(ctx context.Context) ([]InterfaceInfo, error) {
 	sort.Strings(names)
 	out := make([]InterfaceInfo, 0, len(names))
 	for _, name := range names {
+		if skip[name] {
+			continue
+		}
 		info, err := n.Interface(ctx, name)
 		if err != nil {
 			return nil, err

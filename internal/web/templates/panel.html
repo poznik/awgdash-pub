@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru" data-panel="{{.Prefix}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>{{.Title}} · {{.Brand}}</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <meta name="csrf" content="{{.CSRF}}">
+  <link rel="modulepreload" href="{{.Prefix}}service.mjs">
+  <script src="{{.Prefix}}shell.js"></script>
+  <script src="/static/passkey.js" defer></script>
+  <link rel="stylesheet" href="/static/fonts.css">
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="{{.Prefix}}shell.css">
+  <link rel="stylesheet" href="{{.Prefix}}today.css">
+  <link rel="stylesheet" href="{{.Prefix}}users.css">
+  <link rel="stylesheet" href="{{.Prefix}}user-panel.css">
+  <link rel="stylesheet" href="{{.Prefix}}device-panel.css">
+  <link rel="stylesheet" href="{{.Prefix}}node.css">
+  <link rel="stylesheet" href="{{.Prefix}}journal.css">
+  <link rel="stylesheet" href="{{.Prefix}}limits.css">
+  <link rel="stylesheet" href="{{.Prefix}}settings.css">
+  <link rel="stylesheet" href="{{.Prefix}}service.css">
+</head>
+<body>
+  <a class="skip" href="#workspace">К рабочей области</a>
+  <div class="frame">
+    <aside class="sidebar" id="sidebar" aria-label="Меню">
+      <div class="brand">
+        <a class="wordmark" href="/" aria-label="awgdash · На главную">
+          <img src="/static/icon.svg" alt="" width="34" height="34">
+          <span>awgdash</span>
+        </a>
+        <button class="icon-button close-menu" aria-label="Закрыть меню">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#close"/></svg>
+        </button>
+      </div>
+      <nav aria-label="Разделы панели">{{range .Menu}}
+        {{if eq .Key "servers"}}
+        <details class="park" open {{if $.Node}}data-current{{end}}>
+          <summary class="item" title="Парк" aria-label="Парк"><svg class="icon" aria-hidden="true"><use href="/icons.svg#servers"/></svg><span class="label">Парк</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron"/></svg></summary>
+          <ul>{{range $.Active}}{{template "panel-node" .}}{{end}}</ul>
+          <details class="retired-group" {{if not $.Retired}}hidden{{end}} {{if $.Archive}}open{{end}}><summary>Выведенные узлы</summary>
+          <ul>{{range $.Retired}}{{template "panel-node" .}}{{end}}</ul></details>
+        </details>
+        {{else}}<a class="item" href="{{.Path}}" data-view="{{.Key}}" title="{{.Title}}" aria-label="{{.Title}}" {{if eq .Key $.Selected}}aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="/icons.svg#{{.Key}}"/></svg><span class="label">{{.Title}}</span></a>{{end}}
+        {{end}}</nav>
+      <a class="profile" data-route href="/settings#login" title="{{.Name}} · Вход и безопасность" aria-label="{{.Name}} · Вход и безопасность">
+        <span class="avatar" aria-hidden="true">{{.Initial}}</span>
+        <div class="who"><strong>{{.Name}}</strong><span>Администратор</span></div>
+      </a>
+    </aside>
+    <div class="shade" aria-hidden="true"></div>
+    <div class="right">
+      <header class="topbar">
+        <button class="icon-button menu-switch" aria-controls="sidebar" aria-label="Открыть меню">
+          <svg class="icon desktop-menu" aria-hidden="true"><use href="/icons.svg#panel"/></svg>
+          <svg class="icon mobile-menu" aria-hidden="true"><use href="/icons.svg#menu"/></svg>
+        </button>
+        <div class="path">
+          <a href="/" class="root">{{.Brand}}</a>
+          <svg class="icon after-root" aria-hidden="true"><use href="/icons.svg#right"/></svg>
+          <span class="parent" {{if not .Node}}hidden{{end}}>Парк</span>
+          <svg class="icon" aria-hidden="true" {{if not .Node}}hidden{{end}}><use href="/icons.svg#right"/></svg>
+          <h1 id="title" aria-live="polite">{{.Title}}</h1>
+        </div>
+        <div class="tools">
+          <time class="date" title="Дата по UTC">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg>
+            <span></span>
+          </time>
+          <button class="icon-button theme-switch" aria-label="Сменить тему">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#moon"/></svg>
+          </button>
+          <button class="icon-button fullscreen" aria-label="На весь экран" hidden>
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#expand"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="workspace" data-view="{{.View}}" aria-labelledby="title" tabindex="-1">
+        {{if eq .View "directory"}}
+        {{template "panel-directory" .}}
+        {{else}}
+        {{template "panel-loading"}}
+        <noscript><a href="{{.Fallback}}">Открыть без JavaScript</a></noscript>
+        {{end}}
+      </main>
+
+      <footer>
+        <div class="environment" title="Версия хаба {{.Version}}">
+          <span class="light" aria-hidden="true"></span>
+          <span>{{.Version}}</span>
+          <span class="address">{{.Address}}</span>
+        </div>
+        <div class="time-zone" title="Время по UTC">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg>
+          <span>UTC</span>
+          <time class="clock"></time>
+        </div>
+      </footer>
+    </div>
+  </div>
+  <template id="pending-section">{{template "panel-loading"}}</template>
+  <template id="failed-section">
+    <div class="screen-failed" role="alert">
+      <h2>Данные не загрузились</h2>
+      <p>Проверьте соединение с хабом и повторите попытку.</p>
+      <button type="button" data-retry>Повторить</button>
+      <a href="{{.Fallback}}">Открыть серверную страницу</a>
+    </div>
+  </template>
+  <div class="navigation-error" role="alert" hidden>Не удалось открыть раздел. <a href="{{.Fallback}}">Открыть серверную страницу</a></div>
+</body>
+</html>
+{{define "panel-node"}}<li><a class="node" href="/servers/{{.Slug}}" data-view="node-{{.Slug}}" {{if .Current}}aria-current="page"{{end}} title="{{.Title}}">
+  <svg class="flag" aria-hidden="true"><use href="/icons.svg#flag-{{.Flag}}"/></svg>
+  <span class="node-name">{{.Title}}</span><span class="problems" aria-label="Проблемы" hidden></span>
+  <span class="node-status unknown"><span class="sr">Состояние уточняется</span></span>
+</a></li>{{end}}
+
+{{define "panel-loading"}}
+<div class="screen-loading" role="status" aria-busy="true">
+  <div class="loading-label"><span aria-hidden="true"></span>Загружаем данные…</div>
+  <div class="loading-body" aria-hidden="true">
+    <div></div><div></div><div></div><div></div><div></div><div></div>
+  </div>
+</div>
+{{end}}
+{{define "panel-directory"}}
+        <section class="directory-page">
+          <svg width="0" height="0" aria-hidden="true">{{template "flags"}}</svg>
+          <a href="/users">← Пользователи</a>
+          <p role="alert" hidden></p>
+          {{if eq .Path "/devices"}}{{template "devices-list" .List}}
+          {{else if eq .Path "/users/orphans"}}{{template "orphans-list" .List}}
+          {{else}}
+          <h1>Корзина</h1>
+          <p>Через 30 дней удалённые записи исчезнут, а адреса освободятся. Устройства восстанавливаются выключенными.</p>
+          {{range .List}}
+          <div class="bin-row">
+            <div><b>{{.Name}}</b><span class="row__sub">{{if .Owner}}Устройство · {{.Owner}}{{else}}Пользователь{{end}} · {{stamp .Deleted}}</span></div>
+            {{if .WithOwner}}Восстановится вместе с владельцем{{else}}
+            <form method="post" action="/{{.Kind}}/{{.ID}}/restore">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button>Восстановить</button>
+            </form>
+            {{end}}
+          </div>
+          {{else}}<p>Корзина пуста</p>{{end}}
+          {{if .List}}<form method="post" action="/users/purge">
+            <input type="hidden" name="csrf" value="{{.CSRF}}">
+            <button class="danger">Очистить корзину</button>
+          </form>{{end}}
+          {{end}}
+        </section>
+{{end}}

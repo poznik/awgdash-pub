@@ -1,0 +1,98 @@
+{{define "traffic-switch"}}
+  {{range .}}<a href="{{.URL}}" {{if .Active}}aria-current="true"{{end}}>{{.Text}}</a>{{end}}
+{{end}}
+
+{{define "user-traffic"}}
+<section id="traffic" class="card mt traffic" aria-labelledby="traffic-title">
+  <div class="traffic__head">
+    <div>
+      <h2 id="traffic-title" class="card__title">{{if .Selected}}{{.Selected}}{{else if and .Volume .Devices}}Больше всего трафика у «{{(index .Devices 0).Name}}» · {{printf "%.1f" (index .Devices 0).Share}} %{{else}}Трафик{{end}}</h2>
+      <div class="small muted">{{.Period}} · {{.Zone}}</div>
+    </div>
+    <div class="traffic__period">
+      <nav class="traffic__switch" aria-label="Период">{{template "traffic-switch" .Periods}}</nav>
+      <details class="traffic__dates" {{if .Error}}open{{end}}>
+        <summary {{if eq .Query.Range "custom"}}class="current"{{end}}>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v5m8-5v5M3 11h18"/></svg>Свои даты
+        </summary>
+        <form action="#traffic" method="get">
+          <input type="hidden" name="range" value="custom">
+          <input type="hidden" name="dir" value="{{.Query.Dir}}">
+          <input type="hidden" name="group" value="{{.Query.Group}}">
+          {{if .Selected}}<input type="hidden" name="device" value="{{.Query.Device}}">{{end}}
+          <label>С<input type="date" name="from" max="{{.Today}}" value="{{.Start}}" required></label>
+          <label>По<input type="date" name="to" max="{{.Today}}" value="{{.End}}" required></label>
+          {{if .Error}}<span class="small" role="alert">{{.Error}}</span>{{end}}
+          <button class="btn btn--sm btn--go" type="submit">Показать</button>
+        </form>
+      </details>
+    </div>
+  </div>
+  <div class="traffic__body">
+    <div class="traffic__main">
+      <div class="traffic__controls">
+        <nav class="traffic__switch" aria-label="Направление">{{template "traffic-switch" .Modes}}</nav>
+        <details class="step-choice"><summary>Шаг графика</summary>
+          <nav class="traffic__switch" aria-label="Группировка">{{template "traffic-switch" .Groups}}</nav></details>
+      </div>
+      {{if .Selected}}<a class="traffic__reset" href="{{.Clear}}" title="Показать все устройства">Только {{.Selected}} ×</a>{{end}}
+      {{with .Plot}}
+      <div class="traffic__graph">
+        {{if not .Empty}}
+        <div class="traffic__scale" aria-hidden="true">{{range .Scale}}<span>{{.}}</span>{{end}}</div>
+        <div class="traffic__plot" data-tips="{{.Tips}}" data-dir="{{$.Query.Dir}}" tabindex="0" role="group" aria-label="Трафик по интервалам. Используйте стрелки влево и вправо для просмотра.">
+          <svg class="traffic__bars" viewBox="0 0 {{.Width}} 10000" preserveAspectRatio="none" aria-hidden="true">
+            <defs><pattern id="traffic-gap" width="1" height="1" patternUnits="userSpaceOnUse" patternTransform="scale({{.Count}} 340)"><path d="M0 1L1 0" stroke="currentColor" stroke-width=".16" opacity=".26"/></pattern></defs>
+            {{if .Gaps}}<path d="{{.Gaps}}" fill="url(#traffic-gap)"/>{{end}}
+            {{if .Others}}<path d="{{.Others}}" fill="#d6d3cc" data-series="others"/>{{end}}
+            {{range $i,$d:=$.Devices}}{{if $d.Path}}<path d="{{$d.Path}}" fill="{{$d.Color}}" data-series="{{$i}}"/>{{end}}{{end}}
+          </svg>
+          <div class="traffic__cursor" hidden></div>
+          <div class="traffic__tip" role="status" hidden></div>
+          <div class="traffic__axis" aria-hidden="true">{{range .Labels}}<span style="left:{{.Pct}}%">{{.Text}}</span>{{end}}</div>
+        </div>
+        {{else}}<p class="traffic__empty muted">{{.Empty}}</p>{{end}}
+      </div>
+      {{end}}
+      <div class="traffic__foot small muted">
+        {{if .Window}}
+        <div class="traffic__pages">
+          {{if .Previous}}<a href="{{.Previous}}" aria-label="Предыдущие интервалы">←</a>{{end}}
+          <span>{{.Window}}</span>
+          {{if .Next}}<a href="{{.Next}}" aria-label="Следующие интервалы">→</a>{{end}}
+        </div>
+        {{else if not .Plot.Empty}}<span>{{if eq .Query.Dir "total"}}Скачано и отдано{{else if eq .Query.Dir "down"}}Скачано{{else}}Отдано{{end}} {{if eq .Query.Group "hour"}}по часам{{else if eq .Query.Group "day"}}по дням{{else}}по месяцам{{end}}</span>{{end}}
+        {{if and .Plot.Gaps (not .Plot.Empty)}}<span class="traffic__gap">Нет данных</span>{{end}}
+      </div>
+    </div>
+    <aside class="traffic__side" aria-label="Итоги за выбранный период">
+      <div class="traffic__summary">
+        <div>
+          <div class="small muted">{{if eq .Query.Dir "total"}}Всего{{else if eq .Query.Dir "down"}}Скачано{{else}}Отдано{{end}} за период</div>
+          <strong>{{trafficBytes .Volume}}</strong>
+          <div class="traffic__pair">
+            <span title="Скачано">↓ {{trafficBytes .Total.Down}}</span>
+            <span title="Отдано">↑ {{trafficBytes .Total.Up}}</span>
+          </div>
+        </div>
+      </div>
+      {{if .Devices}}
+      <div class="traffic__row traffic__columns">
+        <span>Устройство</span><span>↓ Скачано</span><span>↑ Отдано</span>
+      </div>
+      <div class="traffic__devices">
+        {{range $i,$d:=.Devices}}
+        {{if eq $i 5}}<details {{if $.Selected}}open{{end}}><summary>Ещё {{sub (len $.Devices) 5}}</summary>{{end}}
+        <a class="traffic__row" href="{{.URL}}" {{if .Selected}}aria-current="true"{{end}} title="{{if .Selected}}Показать все устройства{{else}}Показать отдельно · {{.Name}}{{end}}">
+          <span><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="3" fill="{{.Color}}"/></svg><span class="traffic__name">{{.Name}}</span>{{if .Share}}<small>{{printf "%.0f" .Share}}%</small>{{end}}</span>
+          <span>{{trafficBytes .Down}}</span><span>{{trafficBytes .Up}}</span>
+        </a>
+        {{end}}
+        {{if gt (len .Devices) 5}}</details>{{end}}
+      </div>
+      {{if gt (len .Devices) 1}}<p class="traffic__hint small muted">{{if .Selected}}<a href="{{.Clear}}">Показать все устройства</a>{{else}}{{if .Plot.Others}}Серым показаны остальные устройства. {{end}}Нажмите на устройство, чтобы увидеть его график.{{end}}</p>{{end}}
+      {{end}}
+    </aside>
+  </div>
+</section>
+{{end}}

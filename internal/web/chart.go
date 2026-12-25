@@ -34,6 +34,18 @@ type Chart struct {
 	// Data — точки для подсказки при наведении: время и значения уже отформатированы,
 	// чтобы в браузере не пришлось повторять форматирование чисел и дат.
 	Data template.JS
+	// Имена рядов в легенде и подсказке. Пустые — это трафик устройства: «скачано · отдано»
+	// в легенде, стрелки в подсказке. Метрики машины называют ряды сами (named).
+	DownName, UpName string
+	// Single — ряд один, второй не рисуется и в легенду не попадает (процессор).
+	Single bool
+}
+
+// named даёт рядам графика собственные имена: ряды метрик машины — не трафик устройства,
+// и подпись «скачано · отдано» под процессором или памятью врёт. Пустое up — ряд один.
+func (c Chart) named(down, up string) Chart {
+	c.DownName, c.UpName, c.Single = down, up, up == ""
+	return c
 }
 
 // chartPoint — одна точка для подсказки.
@@ -54,6 +66,7 @@ type ChartY struct {
 // Единицы графика: от них зависят подписи оси и итоговая строка под ним.
 const (
 	unitBytes   = "bytes" // трафик за корзину
+	unitSize    = "size"  // объём в моменте (память): складывать его по времени нельзя
 	unitBps     = "bps"   // скорость
 	unitPercent = "percent"
 )
@@ -232,7 +245,7 @@ func (c *Chart) buildCaption(scale float64) {
 	}
 	switch c.Unit {
 	case unitBytes:
-		c.Caption = fmt.Sprintf("пик %s за корзину · всего ↓%s ↑%s", fmtBytes(c.PeakDown), fmtBytes(c.TotalDown), fmtBytes(c.TotalUp))
+		c.Caption = fmt.Sprintf("пик за интервал %s · всего ↓%s ↑%s", fmtBytes(c.PeakDown), fmtBytes(c.TotalDown), fmtBytes(c.TotalUp))
 	default:
 		c.Caption = "пик " + formatValue(float64(c.Max)/scale, c.Unit)
 	}

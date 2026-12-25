@@ -60,6 +60,15 @@ else
 fi
 systemctl daemon-reload
 systemctl enable awgdash >/dev/null 2>&1 || true
+# Старый хаб при SIGTERM закрывал сразу всю очередь. До передачи управления
+# новой версии защитить её от такой записи. База и WAL остаются у awgdash.
+if [ "$MODE" != node ] && systemctl is-active --quiet awgdash; then
+  DB=$(sed -n 's/^AWGDASH_DB=//p' "$ENV" | tail -1)
+  DB=${DB:-/var/lib/awgdash/awgdash.db}
+  DB=${DB%\"}; DB=${DB#\"}
+  DB=${DB%\'}; DB=${DB#\'}
+  runuser -u awgdash -- "$BIN" prepare-upgrade "$DB"
+fi
 systemctl restart awgdash
 for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf -m 2 "${PROBE[@]}" "http://127.0.0.1:$PORT$PATH_HEALTH" >/dev/null 2>&1 && break; sleep 1; done
 systemctl is-active awgdash

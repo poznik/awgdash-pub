@@ -161,7 +161,7 @@ func (s *Server) guard(h func(http.ResponseWriter, *http.Request, sessionCtx)) h
 		}
 		sc, err := s.currentSession(r)
 		if err != nil {
-			if r.Method != http.MethodGet {
+			if r.Method != http.MethodGet || r.Header.Get("X-Awgdash-View") == "panel" {
 				http.Error(w, "сессия истекла, войдите заново", http.StatusUnauthorized)
 				return
 			}

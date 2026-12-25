@@ -209,6 +209,12 @@ func TestUserDevicesGroupedByServer(t *testing.T) {
 	e.login(t)
 
 	_, body := e.get(t, "/users/"+itoa(id))
+	// Те же имена есть в легенде графика. Проверяем именно карточки
+	// под заголовком устройств, независимо от порядка в статистике.
+	_, body, found := strings.Cut(body, `id="devices"`)
+	if !found {
+		t.Fatal("нет раздела устройств")
+	}
 	de, kzPos := strings.Index(body, "Германия</span>"), strings.Index(body, "Казахстан</span>")
 	if de < 0 || kzPos < 0 {
 		t.Fatal("на карточке нет заголовков групп по серверам")
@@ -222,6 +228,9 @@ func TestUserDevicesGroupedByServer(t *testing.T) {
 	// Устройства одного сервера лежат под своим заголовком, а не вперемешку.
 	if home := strings.Index(body, ">Дома<"); home < de || home > kzPos {
 		t.Fatalf("устройство de оказалось вне своей группы (de=%d, дома=%d, kz=%d)", de, home, kzPos)
+	}
+	if laptop, away := strings.Index(body, ">Ноут<"), strings.Index(body, ">В поездке<"); laptop < de || laptop > kzPos || away < kzPos {
+		t.Fatal("устройства разных серверов перемешаны")
 	}
 
 	// Выведенный сервер уходит в конец: его устройства уже не работают.

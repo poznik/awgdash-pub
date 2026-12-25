@@ -492,7 +492,7 @@ func TestPageBudget(t *testing.T) {
 	e.login(t)
 
 	// Вес страницы (HTML) — бюджет 60 КБ; статика и шрифты кэшируются и в бюджет не входят.
-	for _, path := range []string{"/", "/users", "/users/1", "/interfaces/awg-t0", "/events", "/settings", "/server", "/devices/1"} {
+	for _, path := range []string{"/", "/users", "/devices", "/users/1", "/users/1?tab=traffic", "/interfaces/awg-t0", "/events", "/settings", "/server", "/devices/1"} {
 		start := time.Now()
 		resp, body := e.get(t, path)
 		took := time.Since(start)
@@ -506,8 +506,8 @@ func TestPageBudget(t *testing.T) {
 	}
 	// Список отдаёт страницу по 60 пользователей, а не всех разом.
 	_, page := e.get(t, "/users")
-	if strings.Count(page, `class="item"`) > usersPerPage+2 {
-		t.Fatalf("на странице %d элементов списка — пагинация не работает", strings.Count(page, `class="item"`))
+	if strings.Count(page, `class="people-row"`) != usersPerPage {
+		t.Fatalf("на странице %d элементов списка — пагинация не работает", strings.Count(page, `class="people-row"`))
 	}
 }
 
@@ -628,8 +628,8 @@ func TestStatsPages(t *testing.T) {
 	}
 
 	// Карточка пользователя и интерфейса тоже показывают итоги и график.
-	_, page := e.get(t, "/users/"+itoa(userID))
-	for _, want := range []string{"Итоги", "Трафик", "<polyline"} {
+	_, page := e.get(t, "/users/"+itoa(userID)+"?tab=traffic")
+	for _, want := range []string{"Итоги", "Трафик", "traffic__bars", "data-series=", "↓ 1.0 МБ", "↑ 5.0 МБ"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("на карточке пользователя нет %q", want)
 		}

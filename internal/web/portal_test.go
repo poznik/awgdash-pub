@@ -365,3 +365,26 @@ func TestPortalServerChoice(t *testing.T) {
 		t.Fatalf("устройство село на интерфейс %d, ожидался локальный %d", dev.InterfaceID, e.iface.ID)
 	}
 }
+
+func TestPortalUsesSelectedDeviceEndpoints(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	u, token := e.portalUser(t, "Два сервера", false, 1)
+	second, err := e.store.UpsertInterface(ctx, e.hub.ServerID, "zzz-second", store.InterfaceFacts{
+		Subnet: "10.31.0.0/24", ServerAddress: "10.31.0.1/24", ListenPort: 443, MTU: 1280, IsAWG: true, ServerPublicKey: e.iface.ServerPublicKey,
+		Obfuscation: map[string]string{"Jc": "6", "I1": "<b 0x01>"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.DB().ExecContext(ctx, `UPDATE interfaces SET endpoints=? WHERE id=?`, `[{"label":"второй","host":"two.example.com","port":443,"primary":true},{"label":"резерв второго","host":"two.example.com","port":8444}]`, second); err != nil {
+		t.Fatal(err)
+	}
+	dev, err := e.hub.CreateDevice(ctx, hub.NewDevice{UserID: u.ID, InterfaceID: second, Name: "Новый"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.portalGet(t, "/u/"+token+"/devices/"+itoa(dev.ID))
+	if resp.StatusCode != 200 || !strings.Contains(body, "резерв второго") || strings.Contains(body, "запасной порт") {
+		t.Fatalf("неверные варианты входа на втором интерфейсе, HTTP %d", resp.StatusCode)
+	}
+}

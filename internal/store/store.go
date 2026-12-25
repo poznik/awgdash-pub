@@ -25,7 +25,8 @@ const OnlineWindow = 180 * time.Second
 
 // Store — соединение с БД. Методы безопасны для конкурентного вызова (sqlite + WAL).
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	reader *sql.DB
 }
 
 // Open открывает (создаёт) БД и применяет миграции.
@@ -48,11 +49,33 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Длинные выборки графиков не должны занимать единственное
+	// соединение писателя и задерживать сбор счётчиков.
+	if path != ":memory:" && path != "" {
+		s.reader, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(3000)")
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		s.reader.SetMaxOpenConns(2)
+	}
 	return s, nil
 }
 
+func (s *Store) ReadDB() *sql.DB {
+	if s.reader != nil {
+		return s.reader
+	}
+	return s.db
+}
+
 // Close закрывает соединение.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.reader != nil {
+		s.reader.Close()
+	}
+	return s.db.Close()
+}
 
 // DB — сырое соединение для редких запросов вне пакета (CLI, тесты).
 func (s *Store) DB() *sql.DB { return s.db }
@@ -311,7 +334,8 @@ func (s *Store) UpsertInterface(ctx context.Context, serverID int64, name string
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok')
 		ON CONFLICT(server_id, name) DO UPDATE SET conf_path = excluded.conf_path, subnet = excluded.subnet, server_address = excluded.server_address,
 		  listen_port = excluded.listen_port, mtu = excluded.mtu, server_public_key = excluded.server_public_key, obfuscation = excluded.obfuscation,
-		  is_awg = excluded.is_awg, save_config = excluded.save_config, unit_active = excluded.unit_active, conf_mtime = excluded.conf_mtime, last_seen_at = excluded.last_seen_at, status = 'ok'`,
+		  is_awg = excluded.is_awg, save_config = excluded.save_config, unit_active = excluded.unit_active, conf_mtime = excluded.conf_mtime, last_seen_at = excluded.last_seen_at, status = 'ok'
+          WHERE interfaces.status <> 'archived'`,
 		serverID, name, f.ConfPath, f.Subnet, f.ServerAddress, f.ListenPort, f.MTU, f.ServerPublicKey, string(obf), b2i(f.IsAWG), b2i(f.SaveConfig), b2i(f.UnitActive), f.ConfMtime.Unix(), now)
 	if err != nil {
 		return 0, err
@@ -325,12 +349,27 @@ func (s *Store) UpsertInterface(ctx context.Context, serverID int64, name string
 // висят устройства и история), а убирает её человек — панель молча не удаляет (FR-1.9).
 const StatusGone = "gone"
 
+// StatusArchived задаёт администратор. Обход не вправе отменять это решение.
+const StatusArchived = "archived"
+
+func (i Interface) Archived() bool { return i.Status == StatusArchived }
+
+// SetInterfaceArchived оставляет прежние id, режим и историю. После возврата до
+// успешного обхода рано считать интерфейс пропавшим и предлагать удаление.
+func (s *Store) SetInterfaceArchived(ctx context.Context, id int64, archived bool) error {
+	q := `UPDATE interfaces SET status = 'archived', unit_active = 0 WHERE id = ? AND status <> 'archived'`
+	if !archived {
+		q = `UPDATE interfaces SET status = 'pending' WHERE id = ? AND status = 'archived'`
+	}
+	return affected(s.db.ExecContext(ctx, q, id))
+}
+
 // MarkGoneInterfaces помечает интерфейсы сервера, которых не было в последнем обходе, и
 // возвращает имена тех, кто пропал именно сейчас: сказать об этом нужно один раз. Вернувшийся
 // интерфейс выходит из этого состояния сам — UpsertInterface пишет статус 'ok'.
 func (s *Store) MarkGoneInterfaces(ctx context.Context, serverID int64, present []string) ([]string, error) {
-	q := `SELECT id, name FROM interfaces WHERE server_id = ? AND status <> ?`
-	args := []any{serverID, StatusGone}
+	q := `SELECT id, name FROM interfaces WHERE server_id = ? AND status NOT IN (?, ?)`
+	args := []any{serverID, StatusGone, StatusArchived}
 	if len(present) > 0 {
 		q += ` AND name NOT IN (?` + strings.Repeat(`, ?`, len(present)-1) + `)`
 		for _, n := range present {
@@ -360,7 +399,7 @@ func (s *Store) MarkGoneInterfaces(ctx context.Context, serverID int64, present 
 	}
 	names := make([]string, 0, len(list))
 	for _, g := range list {
-		if _, err := s.db.ExecContext(ctx, `UPDATE interfaces SET status = ?, unit_active = 0 WHERE id = ?`, StatusGone, g.id); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE interfaces SET status = ?, unit_active = 0 WHERE id = ? AND status <> 'archived'`, StatusGone, g.id); err != nil {
 			return names, err
 		}
 		names = append(names, g.name)
@@ -444,13 +483,36 @@ func (s *Store) DeleteInterface(ctx context.Context, id int64) error {
 
 // SetInterfaceStatus помечает интерфейс (например 'missing', когда конфиг исчез или дамп не читается).
 func (s *Store) SetInterfaceStatus(ctx context.Context, id int64, status string, unitActive bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE interfaces SET status = ?, unit_active = ? WHERE id = ?`, status, b2i(unitActive), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE interfaces SET status = ?, unit_active = ? WHERE id = ? AND status <> 'archived'`, status, b2i(unitActive), id)
 	return err
 }
 
 // SetEndpoints сохраняет варианты endpoint интерфейса (FR-1.7). Первый Primary становится
 // основным; если такого нет, основным делается первый в списке.
 func (s *Store) SetEndpoints(ctx context.Context, id int64, eps []Endpoint) error {
+	b, err := encodeEndpoints(eps)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET endpoints = ? WHERE id = ? AND status <> 'archived'`, string(b), id)
+	return affected(res, err)
+}
+
+// SetInterfaceDefaults задаёт умолчания, из которых собирается клиентский конфиг: DNS, keepalive
+// и AllowedIPs. Зовут её двое: импорт чужой панели, которая обязана выдавать ровно то, что было у
+// людей до переезда (FR-11.4), и форма интерфейса в админке (FR-1.8) — интерфейсу, поднятому с
+// нуля, умолчания взять больше неоткуда. Три поля пишутся разом: порознь они не читаются.
+func (s *Store) SetInterfaceDefaults(ctx context.Context, id int64, dns string, keepalive int, allowedIPs string) error {
+	dns, allowedIPs = NormalizeList(dns), NormalizeList(allowedIPs)
+	if err := validateDefaults(dns, keepalive, allowedIPs); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET default_dns = ?, default_keepalive = ?, default_allowed_ips = ? WHERE id = ? AND status <> 'archived'`,
+		dns, keepalive, allowedIPs, id)
+	return affected(res, err)
+}
+
+func encodeEndpoints(eps []Endpoint) ([]byte, error) {
 	seen := map[string]bool{}
 	out := make([]Endpoint, 0, len(eps))
 	primary := false
@@ -463,7 +525,7 @@ func (s *Store) SetEndpoints(ctx context.Context, id int64, eps []Endpoint) erro
 			e.Label = e.Host
 		}
 		if seen[e.Label] {
-			return fmt.Errorf("вариант %q повторяется — метки должны различаться", e.Label)
+			return nil, fmt.Errorf("вариант %q повторяется — метки должны различаться", e.Label)
 		}
 		seen[e.Label] = true
 		if e.Primary && !primary {
@@ -478,18 +540,12 @@ func (s *Store) SetEndpoints(ctx context.Context, id int64, eps []Endpoint) erro
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET endpoints = ? WHERE id = ?`, string(b), id)
-	return affected(res, err)
+	return b, nil
 }
 
-// SetInterfaceDefaults задаёт умолчания, из которых собирается клиентский конфиг: DNS, keepalive
-// и AllowedIPs. Зовут её двое: импорт чужой панели, которая обязана выдавать ровно то, что было у
-// людей до переезда (FR-11.4), и форма интерфейса в админке (FR-1.8) — интерфейсу, поднятому с
-// нуля, умолчания взять больше неоткуда. Три поля пишутся разом: порознь они не читаются.
-func (s *Store) SetInterfaceDefaults(ctx context.Context, id int64, dns string, keepalive int, allowedIPs string) error {
-	dns, allowedIPs = NormalizeList(dns), NormalizeList(allowedIPs)
+func validateDefaults(dns string, keepalive int, allowedIPs string) error {
 	if allowedIPs == "" {
 		return fmt.Errorf("умолчание AllowedIPs пустое — конфиг без маршрутов бесполезен")
 	}
@@ -507,8 +563,32 @@ func (s *Store) SetInterfaceDefaults(ctx context.Context, id int64, dns string, 
 			return fmt.Errorf("умолчание DNS: %q — не IP-адрес", v)
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET default_dns = ?, default_keepalive = ?, default_allowed_ips = ? WHERE id = ?`,
-		dns, keepalive, allowedIPs, id)
+	return nil
+}
+
+// SetPanelConnection сохраняет обе части формы одним UPDATE. Не оставляем
+// новые адреса со старыми маршрутами, если одно из полей не прошло проверку.
+func (s *Store) SetPanelConnection(ctx context.Context, id int64, eps []Endpoint, dns string, keepalive int, allowedIPs string) error {
+	dns, allowedIPs = NormalizeList(dns), NormalizeList(allowedIPs)
+	if err := validateDefaults(dns, keepalive, allowedIPs); err != nil {
+		return err
+	}
+	for _, v := range strings.Split(allowedIPs, ", ") {
+		if _, err := netip.ParsePrefix(v); err != nil {
+			return fmt.Errorf("проверьте подсеть %q", v)
+		}
+	}
+	for _, ep := range eps {
+		if strings.TrimSpace(ep.Host) == "" || strings.ContainsAny(ep.Host, " /?#@\\\t\r\n") || ep.Port < 1 || ep.Port > 65535 {
+			return fmt.Errorf("проверьте адрес и порт")
+		}
+	}
+	b, err := encodeEndpoints(eps)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET endpoints=?,default_dns=?,default_keepalive=?,default_allowed_ips=?
+ WHERE id=? AND status<>'archived' AND server_id IN(SELECT id FROM servers WHERE enabled=1 AND retired_at IS NULL)`, string(b), dns, keepalive, allowedIPs, id)
 	return affected(res, err)
 }
 
@@ -518,14 +598,14 @@ func (s *Store) SetInterfaceMode(ctx context.Context, id int64, mode string) err
 	if mode != "observe" && mode != "own" {
 		return fmt.Errorf("режим интерфейса: ожидается observe|own, получено %q", mode)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET mode = ? WHERE id = ?`, mode, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE interfaces SET mode = ? WHERE id = ? AND status <> 'archived'`, mode, id)
 	return affected(res, err)
 }
 
 // SetVerify записывает результат сверки обфускации.
 func (s *Store) SetVerify(ctx context.Context, id int64, ok bool, result any) error {
 	b, _ := json.Marshal(result)
-	_, err := s.db.ExecContext(ctx, `UPDATE interfaces SET last_verified_at = ?, last_verify_ok = ?, last_verify = ? WHERE id = ?`, time.Now().Unix(), b2i(ok), string(b), id)
+	_, err := s.db.ExecContext(ctx, `UPDATE interfaces SET last_verified_at = ?, last_verify_ok = ?, last_verify = ? WHERE id = ? AND status <> 'archived'`, time.Now().Unix(), b2i(ok), string(b), id)
 	return err
 }
 
@@ -592,6 +672,8 @@ type PeerSample struct {
 
 // SampleResult — итог записи одной выборки.
 type SampleResult struct {
+	Ignored  bool   // запоздалый или повторный снимок
+	Gap      string // причина установки новой базы
 	Peers    int
 	Online   int
 	NewPeers int
@@ -606,15 +688,64 @@ type SampleResult struct {
 // ApplySample записывает выборку пиров интерфейса: upsert пиров, дельты с детекцией сброса, состояние.
 // Пиры, не попавшие в выборку, помечаются removed_at (при появлении снова — сбрасывается).
 func (s *Store) ApplySample(ctx context.Context, ifaceID int64, at time.Time, samples []PeerSample, onlineThreshold time.Duration) (SampleResult, error) {
+	return s.ApplySnapshot(ctx, ifaceID, Snapshot{At: at}, samples, onlineThreshold)
+}
+
+// Snapshot задаёт порядок полных выборок. У старых узлов доступна только метка времени.
+type Snapshot struct {
+	At              time.Time
+	Source          string
+	Sequence        int64
+	MaxGap          time.Duration
+	TrafficLocation *time.Location
+}
+
+// ApplySnapshot проверяет порядок до любых изменений, включая пометку исчезнувших пиров.
+func (s *Store) ApplySnapshot(ctx context.Context, ifaceID int64, stamp Snapshot, samples []PeerSample, onlineThreshold time.Duration) (SampleResult, error) {
 	var res SampleResult
+	at := stamp.At
+	if at.IsZero() {
+		return res, fmt.Errorf("у выборки нет времени")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return res, err
 	}
 	defer tx.Rollback()
 	now := at.Unix()
+	var last, seq int64
+	var source string
+	err = tx.QueryRowContext(ctx, `SELECT at_ns,source,seq FROM sample_cursor WHERE interface_id=?`, ifaceID).Scan(&last, &source, &seq)
+	first := err == sql.ErrNoRows
+	if !first && err != nil {
+		return res, err
+	}
+	if !first {
+		switch {
+		case at.UnixNano() <= last || (source == stamp.Source && seq > 0 && stamp.Sequence <= seq):
+			res.Ignored = true
+			return res, nil
+		case source != stamp.Source && source != "":
+			res.Gap = "смена источника или перезапуск сборщика"
+		case seq > 0 && stamp.Sequence != seq+1:
+			res.Gap = "пропуск снимков узла"
+		case stamp.MaxGap > 0 && at.Sub(time.Unix(0, last)) > stamp.MaxGap:
+			res.Gap = "перерыв в измерениях"
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO sample_cursor(interface_id,at_ns,source,seq) VALUES(?,?,?,?)
+		ON CONFLICT(interface_id) DO UPDATE SET at_ns=excluded.at_ns,source=excluded.source,seq=excluded.seq`,
+		ifaceID, at.UnixNano(), stamp.Source, stamp.Sequence); err != nil {
+		return res, err
+	}
 	seen := make([]int64, 0, len(samples))
+	keys := make(map[string]bool, len(samples))
+	deltas := make(map[int64]trafficDelta, len(samples))
 	for _, p := range samples {
+		if keys[p.PublicKey] || p.PublicKey == "" {
+			return res, fmt.Errorf("повторный или пустой ключ пира в выборке")
+		}
+		keys[p.PublicKey] = true
 		res.Peers++
 		var id int64
 		var removed sql.NullInt64
@@ -660,16 +791,27 @@ func (s *Store) ApplySample(ctx context.Context, ifaceID int64, at time.Time, sa
 			if !hadFirst && firstHS.Valid {
 				res.FirstOnline = append(res.FirstOnline, id)
 			}
-			drx, dtx := p.Rx-prevRx, p.Tx-prevTx
+			var drx, dtx uint64
 			reset := 0
-			if p.Rx < prevRx || p.Tx < prevTx {
-				// Счётчики обнулились (рестарт интерфейса / пересоздание пира): считаем от нуля.
-				drx, dtx = p.Rx, p.Tx
-				reset = 1
-				res.Resets++
+			// После восстановления из копии без курсора и при разрыве не переносим
+			// накопленный расход в последнюю секунду. Каждый счётчик независим.
+			if !first && res.Gap == "" && !removed.Valid {
+				if p.Rx >= prevRx {
+					drx = p.Rx - prevRx
+				} else {
+					reset = 1
+				}
+				if p.Tx >= prevTx {
+					dtx = p.Tx - prevTx
+				} else {
+					reset = 1
+				}
+				res.Resets += reset
+				deltas[id] = trafficDelta{drx, dtx, reset != 0}
 			}
 			if drx > 0 || dtx > 0 {
-				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO traffic_raw (ts, peer_id, rx, tx) VALUES (?, ?, ?, ?)`, now, id, drx, dtx); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO traffic_raw (ts, peer_id, rx, tx) VALUES (?, ?, ?, ?)
+					ON CONFLICT(peer_id,ts) DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx`, now, id, drx, dtx); err != nil {
 					return res, err
 				}
 				res.Rows++
@@ -697,6 +839,9 @@ func (s *Store) ApplySample(ctx context.Context, ifaceID int64, at time.Time, sa
 		return res, err
 	}
 	if _, err := tx.ExecContext(ctx, linkPeersSQL, ifaceID); err != nil {
+		return res, err
+	}
+	if err := captureTrafficPoints(ctx, tx, ifaceID, last, at, stamp.TrafficLocation, res.Gap, deltas); err != nil {
 		return res, err
 	}
 	return res, tx.Commit()
@@ -747,6 +892,7 @@ type PeerRow struct {
 type OrphanPeer struct {
 	PeerRow
 	Interface   string
+	Mode        string
 	ServerSlug  string
 	ServerTitle string
 	Country     string
@@ -769,7 +915,10 @@ func (s *Store) OrphanPeers(ctx context.Context) ([]OrphanPeer, error) {
 	}
 	var out []OrphanPeer
 	for _, i := range ifaces {
-		peers, err := s.Peers(ctx, i.ID, false)
+		if i.Archived() {
+			continue
+		}
+		peers, err := s.peers(ctx, i.ID, false, true)
 		if err != nil {
 			return nil, err
 		}
@@ -778,7 +927,7 @@ func (s *Store) OrphanPeers(ctx context.Context) ([]OrphanPeer, error) {
 			if p.DeviceID.Valid && p.DeviceID.Int64 != 0 {
 				continue
 			}
-			out = append(out, OrphanPeer{PeerRow: p, Interface: i.Name, ServerSlug: srv.Slug,
+			out = append(out, OrphanPeer{PeerRow: p, Interface: i.Name, Mode: i.Mode, ServerSlug: srv.Slug,
 				ServerTitle: srv.Title, Country: srv.CountryOrGuess()})
 		}
 	}
@@ -786,6 +935,10 @@ func (s *Store) OrphanPeers(ctx context.Context) ([]OrphanPeer, error) {
 }
 
 func (s *Store) Peers(ctx context.Context, ifaceID int64, includeRemoved bool) ([]PeerRow, error) {
+	return s.peers(ctx, ifaceID, includeRemoved, false)
+}
+
+func (s *Store) peers(ctx context.Context, ifaceID int64, includeRemoved, orphansOnly bool) ([]PeerRow, error) {
 	q := `SELECT p.id, p.interface_id, p.public_key, p.allowed_ips, p.has_psk, p.in_conf, p.device_id, p.first_seen_at, p.last_seen_at, COALESCE(p.removed_at,0),
 		COALESCE(st.rx_counter,0), COALESCE(st.tx_counter,0), COALESCE(st.rx_total,0), COALESCE(st.tx_total,0), COALESCE(st.last_handshake,0), COALESCE(st.first_handshake_at,0), COALESCE(st.endpoint,''), COALESCE(st.sampled_at,0),
 		COALESCE((SELECT SUM(rx) FROM traffic_raw t WHERE t.peer_id = p.id AND t.ts >= ?),0),
@@ -793,6 +946,9 @@ func (s *Store) Peers(ctx context.Context, ifaceID int64, includeRemoved bool) (
 		FROM peers p LEFT JOIN peer_state st ON st.peer_id = p.id WHERE p.interface_id = ?`
 	if !includeRemoved {
 		q += ` AND p.removed_at IS NULL`
+	}
+	if orphansOnly {
+		q += ` AND COALESCE(p.device_id,0)=0`
 	}
 	q += ` ORDER BY p.allowed_ips`
 	// За сутки считаем по сырым записям: они хранятся 48 ч (SPEC FR-6.3), окно суток внутри.
@@ -923,6 +1079,12 @@ type Event struct {
 
 // AddEvent записывает событие (оповещение — забота модуля Telegram, M6).
 func (s *Store) AddEvent(ctx context.Context, e Event) error {
+	_, err := s.EnqueueEvent(ctx, e)
+	return err
+}
+
+// EnqueueEvent возвращает ID для адресной отправки при остановке панели.
+func (s *Store) EnqueueEvent(ctx context.Context, e Event) (int64, error) {
 	if len(e.Payload) == 0 {
 		e.Payload = json.RawMessage("{}")
 	}
@@ -932,9 +1094,12 @@ func (s *Store) AddEvent(ctx context.Context, e Event) error {
 	if e.Severity == "" {
 		e.Severity = "info"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO events (ts, kind, severity, server_id, interface_id, peer_id, user_id, device_id, message, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	r, err := s.db.ExecContext(ctx, `INSERT INTO events (ts, kind, severity, server_id, interface_id, peer_id, user_id, device_id, message, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.TS.Unix(), e.Kind, e.Severity, nullID(e.ServerID), nullID(e.InterfaceID), nullID(e.PeerID), nullID(e.UserID), nullID(e.DeviceID), e.Message, string(e.Payload))
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
 }
 
 // Events возвращает последние события. Страница журнала листает их через offset, поэтому

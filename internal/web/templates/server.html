@@ -23,32 +23,39 @@
     </div>
   </section>
 
+  {{if .Server.Retired}}
+    {{if .Left.Devices}}<a class="btn btn--go mt" href="/devices?server={{.Server.Slug}}&amp;order=owner">Кого перевести · {{.Left.Devices}}</a>{{end}}
+  {{else}}
   <h2 class="sec">Интерфейсы</h2>
-  <div class="grid2">
+  <section class="card records">
+    <div class="iface-row labels"><span>Интерфейс</span><span>Состояние</span><span>В туннеле</span><span>За сутки ↓</span><span>Устройства</span></div>
     {{range .Ifaces}}
-    <a class="card dev{{if and (ne .Status "gone") (ne .Mode "own")}} card--quiet{{end}}" href="/interfaces/{{.ID}}">
-      <div class="card__head">
-        <span class="ico{{if not .UnitActive}} ico--crit{{else if eq .Mode "own"}} ico--ok{{end}}"><svg><use href="#i-server"/></svg></span>
-        <span class="card__who">
-          <span class="card__title mono">{{.Name}}</span>
-          <span class="row__sub mono">{{.Subnet}} · udp/{{.ListenPort}} · MTU {{.MTU}}</span>
-        </span>
-      </div>
-      <p class="dev__state">
-        <span class="dot{{if not .UnitActive}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
-        {{if eq .Status "gone"}}исчез с сервера{{else if not .UnitActive}}не поднят{{else if eq .Mode "own"}}управление{{else}}наблюдение{{end}}
+    <a class="iface-row" href="/interfaces/{{.ID}}">
+      <span class="row__name mono">{{.Name}}<span class="row__sub">{{.Subnet}} · udp/{{.ListenPort}} · MTU {{.MTU}}</span></span>
+      <span class="state"><span class="dot{{if or (not .UnitActive) .Dry}} dot--crit{{else if eq .Mode "own"}} dot--ok{{end}}"></span>
+        {{if eq .Status "gone"}}исчез с сервера{{else if not .UnitActive}}не поднят{{else if .Dry}}нет рукопожатий{{else if eq .Mode "own"}}управление{{else}}наблюдение{{end}}
         {{if .Unassigned}} · {{plural .Unassigned "пир" "пира" "пиров"}} без владельца{{end}}
-      </p>
-      <div class="dev__nums">
-        <span><span class="lab">В туннеле</span><span class="meter__val">{{.Online}} / {{.Peers}}</span></span>
-        <span><span class="lab">За сутки</span><span class="meter__val">{{bytes .Tx24}} ↓</span></span>
-        <span><span class="lab">Устройств</span><span class="meter__val">{{.Devices}}</span></span>
-      </div>
+      </span>
+      <span class="mono small count">{{.Online}} / {{.Peers}}</span>
+      <span class="mono small">{{bytes .Tx24}} ↓</span>
+      <span class="mono small">{{.Devices}}</span>
     </a>
-    {{else}}
-    <p class="muted">Интерфейсов на этом сервере нет.</p>
+    {{else}}<p class="muted">Нет интерфейсов для опроса.</p>{{end}}
+  </section>
+  {{end}}
+
+  {{if .Archived}}
+  <h2 class="sec">Архив интерфейсов</h2>
+  <div class="rows card card--flat">
+    {{range .Archived}}
+    <a class="row" href="/interfaces/{{.ID}}">
+      <span class="dot"></span>
+      <span class="row__main"><span class="row__name mono">{{.Name}}</span><span class="row__sub">{{.Subnet}}</span></span>
+      <span class="row__val">История →</span>
+    </a>
     {{end}}
   </div>
+  {{end}}
 
   <div class="cols mt">
     <div class="stack">
@@ -87,12 +94,9 @@
 
       <section class="card">
         <div class="card__head"><h2 class="card__title">Трафик через сервер</h2></div>
-        <div class="rows mt-xs">
-          <div class="row"><span class="row__main"><span class="row__name">За сутки</span></span><span class="row__val">{{bytes .Totals.DayTx}} ↓ · {{bytes .Totals.DayRx}} ↑</span></div>
-          <div class="row"><span class="row__main"><span class="row__name">За неделю</span></span><span class="row__val">{{bytes .Totals.WeekRx}} ↓ · {{bytes .Totals.WeekTx}} ↑</span></div>
-          <div class="row"><span class="row__main"><span class="row__name">За месяц</span></span><span class="row__val">{{bytes .Totals.MonthRx}} ↓ · {{bytes .Totals.MonthTx}} ↑</span></div>
-          <div class="row"><span class="row__main"><span class="row__name">За всё время</span></span><span class="row__val">{{bytes .Totals.AllRx}} ↓ · {{bytes .Totals.AllTx}} ↑</span></div>
-        </div>
+        {{/* Общий шаблон итогов: он показывает трафик глазами клиента (FR-6.6) — скачанное
+             устройствами — это отправленное сервером. Свои строки здесь путали ↓ и ↑. */}}
+        <div class="mt-xs">{{template "totals" .Totals}}</div>
       </section>
     </div>
 

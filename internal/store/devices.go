@@ -51,16 +51,17 @@ type Device struct {
 
 	// Вычисляемые поля (из peers/peer_state, заполняются при выборке).
 	// ServerRetired — сервер устройства выведен из парка: конфиг больше не подключится (FR-10.6).
-	ServerRetired bool
-	UserName      string
-	InterfaceName string
-	PeerID        int64
-	OnInterface   bool // пир найден в рантайме интерфейса
-	LastHandshake time.Time
-	Endpoint      string
-	RxTotal       uint64
-	TxTotal       uint64
-	Rx24, Tx24    uint64
+	ServerRetired     bool
+	InterfaceArchived bool
+	UserName          string
+	InterfaceName     string
+	PeerID            int64
+	OnInterface       bool // пир найден в рантайме интерфейса
+	LastHandshake     time.Time
+	Endpoint          string
+	RxTotal           uint64
+	TxTotal           uint64
+	Rx24, Tx24        uint64
 }
 
 // Active — устройство должно стоять на интерфейсе.
@@ -73,7 +74,7 @@ func (d Device) HasKey() bool { return d.PrivateKey != "" }
 
 // Online — хендшейк не старше OnlineWindow.
 func (d Device) Online() bool {
-	return !d.LastHandshake.IsZero() && time.Since(d.LastHandshake) <= OnlineWindow
+	return !d.InterfaceArchived && !d.LastHandshake.IsZero() && time.Since(d.LastHandshake) <= OnlineWindow
 }
 
 // ValidDeviceName проверяет имя устройства: 1–32 символа, буквы/цифры/пробел/-_. (FR-3.8).
@@ -132,8 +133,8 @@ func (s *Store) CreateDevice(ctx context.Context, d Device) (int64, error) {
 	}
 	ov, _ := json.Marshal(d.Overrides)
 	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO devices (user_id, interface_id, name, name_ci, preset, private_key, public_key, preshared_key, address, overrides, status, created_by, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO devices (id, user_id, interface_id, name, name_ci, preset, private_key, public_key, preshared_key, address, overrides, status, created_by, note, created_at, updated_at)
+		VALUES ((SELECT max_id+1 FROM traffic_identity_highwater WHERE scope='device'),?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.UserID, d.InterfaceID, d.Name, strings.ToLower(d.Name), d.Preset, d.PrivateKey, d.PublicKey, d.PresharedKey, d.Address, string(ov), d.Status, d.CreatedBy, d.Note, now, now)
 	if err != nil {
 		return 0, friendlyConstraint(err)
@@ -201,11 +202,22 @@ func (s *Store) DeleteDevice(ctx context.Context, id int64) error {
 
 // RestoreDevice возвращает устройство из корзины выключенным.
 func (s *Store) RestoreDevice(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE devices SET status = 'disabled', deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL`, time.Now().Unix(), id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE devices SET status = 'disabled', deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL`, time.Now().Unix(), id)
 	if err != nil {
 		return friendlyConstraint(err)
 	}
-	return affected(res, nil)
+	if err := affected(res, nil); err != nil {
+		return err
+	}
+	if err := checkRestoredRules(ctx, tx, "id = ?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // MarkIssued отмечает выдачу конфига (в аудит пишется отдельно, FR-4.6).
@@ -218,7 +230,7 @@ func (s *Store) MarkIssued(ctx context.Context, id int64) error {
 // подзапрос к traffic_raw на каждую строку превращал список из 600 устройств в секунды ожидания.
 const deviceColumns = `d.id, d.user_id, d.interface_id, d.name, d.preset, d.private_key, d.public_key, d.preshared_key, d.address, d.overrides,
 		d.status, d.created_by, d.note, d.created_at, d.updated_at, COALESCE(d.deleted_at,0), COALESCE(d.issued_at,0), d.issue_count,
-		COALESCE(u.name,''), COALESCE(i.name,''),
+		COALESCE(u.name,''), COALESCE(i.name,''), COALESCE(i.status,'') = 'archived',
 		COALESCE(p.id,0), COALESCE(p.removed_at,0), COALESCE(st.last_handshake,0), COALESCE(st.endpoint,''), COALESCE(st.rx_total,0), COALESCE(st.tx_total,0)`
 
 const deviceJoins = ` FROM devices d
@@ -233,7 +245,7 @@ func scanDevice(r scanner) (Device, error) {
 	var created, updated, deleted, issued, removed, hs int64
 	err := r.Scan(&d.ID, &d.UserID, &d.InterfaceID, &d.Name, &d.Preset, &d.PrivateKey, &d.PublicKey, &d.PresharedKey, &d.Address, &ov,
 		&d.Status, &d.CreatedBy, &d.Note, &created, &updated, &deleted, &issued, &d.IssueCount,
-		&d.UserName, &d.InterfaceName, &d.PeerID, &removed, &hs, &d.Endpoint, &d.RxTotal, &d.TxTotal)
+		&d.UserName, &d.InterfaceName, &d.InterfaceArchived, &d.PeerID, &removed, &hs, &d.Endpoint, &d.RxTotal, &d.TxTotal)
 	if err != nil {
 		return Device{}, err
 	}
@@ -245,6 +257,15 @@ func scanDevice(r scanner) (Device, error) {
 }
 
 func (s *Store) devicesWhere(ctx context.Context, cond string, args ...any) ([]Device, error) {
+	out, err := s.deviceRows(ctx, cond, args...)
+	if err != nil {
+		return nil, err
+	}
+	return out, s.fillDeviceTraffic(ctx, out)
+}
+
+// deviceRows не пересчитывает суточные итоги ради подписей в таблицах и на обзоре.
+func (s *Store) deviceRows(ctx context.Context, cond string, args ...any) ([]Device, error) {
 	q := `SELECT ` + deviceColumns + deviceJoins + ` WHERE ` + cond + ` ORDER BY d.name_ci`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -263,7 +284,7 @@ func (s *Store) devicesWhere(ctx context.Context, cond string, args ...any) ([]D
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return out, s.fillDeviceTraffic(ctx, out)
+	return out, nil
 }
 
 // fillDeviceTraffic проставляет трафик за сутки всем устройствам выборки одним запросом.
@@ -369,7 +390,7 @@ func (s *Store) DevicesOfUsers(ctx context.Context, userIDs []int64) (map[int64]
 	if len(userIDs) == 0 {
 		return out, nil
 	}
-	devices, err := s.devicesWhere(ctx, `d.user_id IN (`+placeholders(len(userIDs))+`) AND d.deleted_at IS NULL`,
+	devices, err := s.deviceRows(ctx, `d.user_id IN (`+placeholders(len(userIDs))+`) AND d.deleted_at IS NULL`,
 		toArgs(userIDs)...)
 	if err != nil {
 		return nil, err
@@ -396,6 +417,27 @@ func (s *Store) DevicesByPeerIDs(ctx context.Context, peerIDs []int64) ([]Device
 		return nil, nil
 	}
 	return s.devicesWhere(ctx, `d.deleted_at IS NULL AND d.id IN (SELECT device_id FROM peers WHERE id IN (`+placeholders(len(peerIDs))+`) AND device_id IS NOT NULL)`, toArgs(peerIDs)...)
+}
+
+// DeviceLabels — только имена подключений и владельцев для списка скоростей парка.
+func (s *Store) DeviceLabels(ctx context.Context, ids []int64) ([]Device, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id,d.name,u.name FROM devices d JOIN users u ON d.user_id=u.id WHERE d.id IN (`+placeholders(len(ids))+`)`, toArgs(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.Name, &d.UserName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // DevicesByIDs возвращает устройства по списку id: карточке интерфейса нужны только те,
@@ -574,4 +616,13 @@ func (s *Store) TrafficSince(ctx context.Context, peerIDs []int64, since time.Ti
 		out[id] = [2]uint64{rx, tx}
 	}
 	return out, rows.Err()
+}
+
+// DirectoryDevices читает устройства без корзины для общего списка и плана переезда.
+func (s *Store) DirectoryDevices(ctx context.Context, server string) ([]Device, error) {
+	cond := `d.deleted_at IS NULL AND u.deleted_at IS NULL`
+	if server != "" {
+		return s.devicesWhere(ctx, cond+` AND i.server_id=(SELECT id FROM servers WHERE slug=?)`, server)
+	}
+	return s.devicesWhere(ctx, cond)
 }

@@ -3,6 +3,7 @@
 <main class="page">
   <a class="btn btn--sm back-link" href="/users/{{.User.ID}}">← {{.User.Name}}</a>
   {{template "flash" .}}
+  <a class="btn btn--sm back-link" href="/devices/{{.Device.ID}}/traffic-policy">Ограничения трафика</a>
 
   <section class="card mt">
     <div class="card__head">
@@ -12,7 +13,10 @@
         <span class="row__sub">{{.Say}}</span>
       </span>
       <span class="btns push">
-        {{if .Device.HasKey}}
+        {{if .Interface.Archived}}
+        <a class="btn btn--sm" href="/interfaces/{{.Interface.ID}}">В архиве · {{.Interface.Name}}</a>
+        {{else}}
+        {{if .Device.ServerRetired}}<span class="muted">сервер выведен</span>{{else if .Device.HasKey}}
         <a class="btn btn--go" href="/devices/{{.Device.ID}}/config">Показать QR</a>
         <a class="btn" href="/devices/{{.Device.ID}}/conf">.conf</a>
         {{else}}
@@ -51,6 +55,7 @@
             {{end}}
           </div>
         </details>
+        {{end}}
       </span>
     </div>
     <div class="card__foot">
@@ -58,7 +63,7 @@
       <span class="pill">{{flag .Server.CountryOrGuess}} {{.Server.Title}} · {{.Interface.Name}}</span>
       <span class="pill">{{if eq .Device.Preset "router"}}роутер{{else if eq .Device.Preset "custom"}}вручную{{else}}телефон или ноутбук{{end}}</span>
       {{if .Device.Endpoint}}<span class="pill mono">{{.Device.Endpoint}}</span>{{end}}
-      <span class="row__val push">сейчас {{bps .Speed.TxBps}} ↓ · {{bps .Speed.RxBps}} ↑</span>
+      {{if not .Interface.Archived}}<span class="row__val push">сейчас {{bps .Speed.TxBps}} ↓ · {{bps .Speed.RxBps}} ↑</span>{{end}}
     </div>
   </section>
 
@@ -75,13 +80,13 @@
       <h3 class="lab mt">По дням</h3>
       <div class="tbl mt-xs">
         <table>
-          <thead><tr><th>день</th><th class="num">принято</th><th class="num">отдано</th><th class="num">всего</th></tr></thead>
+          <thead><tr><th>день</th><th class="num">скачано ↓</th><th class="num">отдано ↑</th><th class="num">всего</th></tr></thead>
           <tbody>
           {{range .Days}}
             <tr>
               <td class="mono">{{date .Date}}</td>
-              <td class="num">{{bytes .Rx}}</td>
               <td class="num">{{bytes .Tx}}</td>
+              <td class="num">{{bytes .Rx}}</td>
               <td class="num">{{bytes (add64 .Rx .Tx)}}</td>
             </tr>
           {{end}}
@@ -114,8 +119,10 @@
     </aside>
   </div>
 
+  {{if not .Interface.Archived}}
   {{template "device-edit" .}}
   {{if and .Owners .Device.DeletedAt.IsZero}}{{template "device-move" .}}{{end}}
+  {{end}}
 </main>
 {{template "foot" .}}
 {{end}}

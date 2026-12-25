@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -55,8 +56,9 @@ type Server struct {
 	// WA — незаконченные попытки входа и регистрации ключей (WebAuthn).
 	WA *waSessions
 
-	tpl    *template.Template
-	assets map[string]asset // путь → содержимое с хэшем в имени
+	panelPrefix string
+	tpl         *template.Template
+	assets      map[string]asset // путь → содержимое с хэшем в имени
 
 	// brand — имя панели из настроек; читается на каждой странице, пишется редко.
 	brandMu sync.RWMutex
@@ -66,6 +68,7 @@ type Server struct {
 type asset struct {
 	name  string // static/app.<хэш>.css
 	body  []byte
+	gz    []byte
 	ctype string
 }
 
@@ -137,7 +140,21 @@ func (s *Server) loadAssets() error {
 			s.assets[dir+base+ext] = asset{name: "/static/" + dir + base + ext, body: body, ctype: ctype}
 			return nil
 		}
-		s.assets[base+ext] = asset{name: "/static/" + base + "." + short + ext, body: body, ctype: ctype}
+		a := asset{name: "/static/" + base + "." + short + ext, body: body, ctype: ctype}
+		// Сжимаем один раз при загрузке и только общедоступные файлы.
+		// HTML со ссылками портала и токенами отдаётся отдельно.
+		if ext == ".css" || ext == ".js" {
+			var buf bytes.Buffer
+			z := gzip.NewWriter(&buf)
+			if _, err := z.Write(body); err != nil {
+				return err
+			}
+			if err := z.Close(); err != nil {
+				return err
+			}
+			a.gz = buf.Bytes()
+		}
+		s.assets[base+ext] = a
 		return nil
 	})
 }
@@ -161,6 +178,8 @@ func (s *Server) SetBrandCache(name string) {
 
 // Register вешает маршруты.
 func (s *Server) Register(mux *http.ServeMux) {
+	s.registerPanel(mux)
+	s.registerTrafficPolicy(mux)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /static/{file}", s.serveAsset)
 	mux.HandleFunc("GET /static/fonts/{file}", s.serveFont)
@@ -170,20 +189,21 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /login/totp", s.loginTOTP)
 	mux.HandleFunc("POST /logout", s.guard(s.logout))
 
-	mux.HandleFunc("GET /{$}", s.guard(s.dashboard))
-	mux.HandleFunc("GET /users", s.guard(s.users))
+	mux.HandleFunc("GET /{$}", s.panelPage(s.dashboard))
+	mux.HandleFunc("GET /users", s.panelPage(s.users))
 	// Литеральный путь побеждает шаблон с {id}: «сироты» — не пользователь, а свой экран.
 	mux.HandleFunc("GET /users/orphans", s.guard(s.orphans))
-	mux.HandleFunc("GET /users/{id}", s.guard(s.users))
-	mux.HandleFunc("GET /devices/{id}", s.guard(s.devicePage))
-	mux.HandleFunc("GET /server", s.guard(s.serverPage))
-	mux.HandleFunc("GET /servers/{slug}", s.guard(s.serverPage))
-	mux.HandleFunc("GET /devices/{id}/config", s.guard(s.deviceConfig))
+	mux.HandleFunc("GET /users/{id}", s.panelPage(s.users))
+	mux.HandleFunc("GET /devices", s.guard(s.devices))
+	mux.HandleFunc("GET /devices/{id}", s.panelPage(s.devicePage))
+	mux.HandleFunc("GET /server", s.panelPage(s.serverPage))
+	mux.HandleFunc("GET /servers/{slug}", s.panelPage(s.serverPage))
+	mux.HandleFunc("GET /devices/{id}/config", s.panelPage(s.deviceConfig))
 	mux.HandleFunc("GET /devices/{id}/conf", s.guard(s.deviceConfFile))
-	mux.HandleFunc("GET /interfaces", s.guard(s.interfaces))
-	mux.HandleFunc("GET /interfaces/{name}", s.guard(s.interfaces))
-	mux.HandleFunc("GET /events", s.guard(s.events))
-	mux.HandleFunc("GET /settings", s.guard(s.settings))
+	mux.HandleFunc("GET /interfaces", s.panelPage(s.interfaces))
+	mux.HandleFunc("GET /interfaces/{name}", s.panelPage(s.interfaces))
+	mux.HandleFunc("GET /events", s.panelPage(s.events))
+	mux.HandleFunc("GET /settings", s.panelPage(s.settings))
 
 	// Живые фрагменты: тот же HTML, что на странице, но без каркаса (ТЗ §7.1).
 	mux.HandleFunc("GET /live/dashboard", s.guard(s.liveDashboard))
@@ -199,7 +219,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /users/{id}/restore", s.guard(s.userRestore))
 	mux.HandleFunc("POST /users/{id}/link", s.guard(s.userLink))
 	mux.HandleFunc("POST /users/{id}/merge", s.guard(s.userMerge))
-	mux.HandleFunc("GET /users/{id}/devices/new", s.guard(s.deviceNew))
+	mux.HandleFunc("GET /users/{id}/devices/new", s.panelPage(s.deviceNew))
 	mux.HandleFunc("POST /users/{id}/devices/new", s.guard(s.deviceCreate))
 
 	mux.HandleFunc("POST /devices/{id}/update", s.guard(s.deviceUpdate))
@@ -218,6 +238,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /interfaces/{name}/adopt", s.guard(s.peerAdopt))
 	mux.HandleFunc("POST /interfaces/{name}/endpoints", s.guard(s.interfaceEndpoints))
 	mux.HandleFunc("POST /interfaces/{name}/defaults", s.guard(s.interfaceDefaults))
+	mux.HandleFunc("POST /interfaces/{name}/archive", s.interfaceArchive(true))
+	mux.HandleFunc("POST /interfaces/{name}/restore", s.interfaceArchive(false))
 	mux.HandleFunc("POST /interfaces/{name}/forget", s.guard(s.interfaceForget))
 
 	mux.HandleFunc("POST /settings/totp/new", s.guard(s.totpNew))
@@ -247,19 +269,43 @@ func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request) {
 	// Имя приходит с хэшем (app.<хэш>.css) — ищем по исходному имени и сверяем.
 	for orig, a := range s.assets {
 		if strings.TrimPrefix(a.name, "/static/") == name {
-			w.Header().Set("Content-Type", a.ctype)
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			w.Write(a.body)
-			return
-		}
-		if orig == name { // без хэша — отдаём, но без долгого кэша
-			w.Header().Set("Content-Type", a.ctype)
+		} else if orig == name {
 			w.Header().Set("Cache-Control", "no-cache")
-			w.Write(a.body)
-			return
+		} else {
+			continue
 		}
+		w.Header().Set("Content-Type", a.ctype)
+		if a.gz != nil {
+			w.Header().Add("Vary", "Accept-Encoding")
+			if acceptsGzip(r.Header.Values("Accept-Encoding")) {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Write(a.gz)
+				return
+			}
+		}
+		w.Write(a.body)
+		return
 	}
 	http.NotFound(w, r)
+}
+
+func acceptsGzip(values []string) bool {
+	for _, value := range values {
+		for item := range strings.SplitSeq(value, ",") {
+			name, param, weighted := strings.Cut(item, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
+			}
+			if !weighted {
+				return true
+			}
+			key, weight, _ := strings.Cut(param, "=")
+			q, err := strconv.ParseFloat(strings.TrimSpace(weight), 64)
+			return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && q > 0 && q <= 1
+		}
+	}
+	return false
 }
 
 // serveFont отдаёт файл шрифта: имя без хэша, зато содержимое неизменно и кэшируется на год.

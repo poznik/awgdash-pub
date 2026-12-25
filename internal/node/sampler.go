@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"sync"
 	"time"
@@ -26,9 +27,11 @@ const (
 
 // Sample — снимок интерфейса на момент времени.
 type Sample struct {
-	At        time.Time      `json:"at"`
-	Interface string         `json:"interface"`
-	Peers     []awg.PeerDump `json:"peers"`
+	Generation string         `json:"generation,omitempty"`
+	Sequence   int64          `json:"sequence,omitempty"`
+	At         time.Time      `json:"at"`
+	Interface  string         `json:"interface"`
+	Peers      []awg.PeerDump `json:"peers"`
 	// InConf — публичные ключи пиров, которые есть в файле конфига: хабу это нужно, чтобы
 	// отличать пира, живущего только в рантайме.
 	InConf []string `json:"in_conf,omitempty"`
@@ -36,19 +39,29 @@ type Sample struct {
 
 // Buffer — кольцо выборок, ограниченное и по времени, и по числу записей.
 type Buffer struct {
-	mu     sync.Mutex
-	items  []Sample
-	window time.Duration
-	max    int
+	generation string
+	sequence   map[string]int64
+	mu         sync.Mutex
+	items      []Sample
+	window     time.Duration
+	max        int
 }
 
 // NewBuffer создаёт буфер со стандартными ограничениями.
-func NewBuffer() *Buffer { return &Buffer{window: SampleWindow, max: SampleLimit} }
+func NewBuffer() *Buffer {
+	return &Buffer{window: SampleWindow, max: SampleLimit, generation: rand.Text(), sequence: make(map[string]int64)}
+}
 
 // Add кладёт выборку и подрезает старое.
 func (b *Buffer) Add(s Sample) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.sequence == nil {
+		b.sequence = make(map[string]int64)
+		b.generation = rand.Text()
+	}
+	b.sequence[s.Interface]++
+	s.Generation, s.Sequence = b.generation, b.sequence[s.Interface]
 	b.items = append(b.items, s)
 	cutoff := s.At.Add(-b.window)
 	drop := 0

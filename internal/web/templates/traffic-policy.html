@@ -1,0 +1,49 @@
+{{define "traffic-policy.html"}}{{template "head" .}}
+<main class="page traffic-policy">
+<a class="btn btn--sm" href="{{.Back}}">← Назад</a>
+{{template "flash" .}}{{if .BudgetLink}}<a class="btn btn--sm" href="{{.BudgetLink}}">Суммарный бюджет устройств</a>{{end}}<h1>{{.Title}}</h1>
+<p class="muted">В режиме замедления ограничивается только скорость. Отсчёт начинается с включения. Правила доступны только на управляемом интерфейсе awg-edge сервера edge.</p>
+<div class="cols mt"><div class="stack"><section class="card">
+<h2 class="card__title">Правила</h2>
+{{if .FormError}}<p role="alert">{{.FormError}}</p>{{end}}
+<form method="post" action="#traffic-preview" class="form">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Revision}}">
+{{if .Global}}<label class="wide">Режим<select name="mode"><option value="off" {{if eq .Mode "off"}}selected{{end}}>Выключено</option><option value="observe" {{if eq .Mode "observe"}}selected{{end}}>Наблюдение</option><option value="throttle" {{if eq .Mode "throttle"}}selected{{end}}>Замедление без блокировки</option><option disabled>Замедление и пауза (недоступно)</option></select></label>{{end}}
+{{if .Owner}}<p class="muted small wide">Возможные участники (без исключённых и отключённых): {{range $i,$n := .Participants}}{{if $i}}, {{end}}{{$n}}{{else}}нет активных устройств{{end}}. Наблюдаются только подходящие подключения к хабу / awg-edge.</p><label class="wide">Суммарный бюджет устройств<select name="budget"><option value="off">Выключен</option><option value="on" {{if .Budget}}selected{{end}}>Включён</option></select></label>{{end}}
+{{if .Device}}<label class="wide">Бюджет владельца<select name="budget"><option value="on">Участвует</option><option value="off" {{if not .Budget}}selected{{end}}>Исключено</option></select></label>{{end}}
+{{range .Fields}}<div class="wide-sm"><label>{{.Label}}
+{{if .Bool}}<select name="{{.Name}}" aria-describedby="effective-{{.Name}}">{{if .Inheritable}}<option value="" {{if not .Value}}selected{{end}}>Как у родителя</option>{{end}}<option value="true" {{if eq .Value "true"}}selected{{end}}>Включено</option><option value="false" {{if eq .Value "false"}}selected{{end}}>Выключено</option></select>
+{{else}}<input type="number" min="0" step="1" name="{{.Name}}" value="{{.Value}}" aria-describedby="effective-{{.Name}}" {{if .Inheritable}}placeholder="Как у родителя"{{else}}required{{end}}>{{end}}</label>
+<p class="muted small" id="effective-{{.Name}}">Итог: {{.Effective}} · {{.Source}}</p></div>{{end}}
+<div class="btns wide"><button class="btn btn--go" name="intent" value="preview">Проверить изменения</button>{{if .Global}}<button class="btn" name="intent" value="import-warning" formnovalidate>Взять прежний порог за час</button>{{end}}{{if not .Global}}<button class="btn" name="intent" value="reset" formnovalidate>Сбросить все к родителю</button>{{end}}</div></form></section>
+{{if .Device}}<section class="card"><h2 class="card__title">Временное исключение</h2>{{if .Exemption}}<p>{{.Exemption}}</p>{{end}}
+<form method="post" class="form">
+<input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Revision}}">
+<label class="wide">Срок<select name="until"><option value="hour">На час</option><option value="date">До выбранного момента</option><option value="clear">До выхода из превышения</option><option value="remove">Убрать исключение</option></select></label>
+<label class="wide">Дата и время с часовым поясом<input name="until_at" placeholder="2027-01-05T18:00:00+00:00"></label>
+<label class="wide">Причина<input name="reason" type="text" maxlength="250"></label>
+<label class="wide"><input name="include_budget" value="yes" type="checkbox"> Также исключить действие бюджета владельца</label>
+<button class="btn wide" name="intent" value="exemption">Сохранить исключение</button>
+</form></section>{{end}}
+</div>
+<div class="stack">
+{{if .Pending}}<section class="card" id="traffic-preview"><h2 class="card__title">Перед сохранением</h2>
+{{range .Preview}}<p>{{.}}</p>{{else}}<p>Значения не изменились.</p>{{end}}
+<h3>Проверка на недавних замерах</h3>{{range .Replay}}<p class="small">{{.}}</p>{{end}}<p class="small muted">Сохранение не меняет сеть.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Revision}}">{{range .Pending}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<button class="btn btn--go" name="intent" value="save">Сохранить</button></form></section>{{end}}
+<section class="card" id="current"><h2 class="card__title">Что произошло бы</h2>{{range .Current}}<article class="mt"><strong>{{.Subject}} · {{.Action}}</strong>{{if .Usage}}<p>{{.Usage}}</p>{{end}}{{if .Reason}}<p>{{.Reason}}</p>{{end}}{{if .Review}}<p class="muted small">{{.Review}}</p>{{end}}</article>{{else}}<p class="muted">Нет рассчитанного состояния.</p>{{end}}{{template "traffic-pager" .CurrentNav}}</section>
+<section class="card" id="journal"><h2 class="card__title">Журнал наблюдения</h2>
+<form method="get" action="#journal" class="form">
+{{if .Global}}<label>Устройство №<input type="number" min="1" name="device" value="{{.JournalDevice}}"></label>
+<label>Пользователь №<input type="number" min="1" name="owner" value="{{.JournalOwner}}"></label>{{end}}
+<label class="wide">Причина содержит<input type="text" name="reason" value="{{.JournalReason}}"></label>
+<div class="btns wide"><button class="btn">Найти</button></div></form>
+{{range .Journal}}<article class="mt"><strong>{{.Subject}} · {{.Action}}</strong> <small class="muted">{{.When}}</small>{{if .Reason}}<p>{{.Reason}}</p>{{end}}</article>{{else}}<p class="muted">Нет переходов с такими условиями.</p>{{end}}{{template "traffic-pager" .JournalNav}}</section>
+</div></div></main>{{template "foot" .}}{{end}}
+{{define "traffic-pager"}}{{if or .Prev .Next}}
+<nav class="btns mt">
+{{if .Prev}}<a class="btn btn--sm" href="{{.Prev}}">← Назад</a>{{end}}
+<span class="muted small">Страница {{.Page}}</span>
+{{if .Next}}<a class="btn btn--sm" href="{{.Next}}">Дальше →</a>{{end}}
+</nav>
+{{end}}{{end}}

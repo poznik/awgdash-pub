@@ -1,0 +1,23 @@
+[Unit]
+Description=awgdash speed update
+
+[Service]
+Type=oneshot
+StandardInput=socket
+StandardOutput=journal
+ExecStart=/usr/bin/python3 -I -B /opt/awgdash/speed/worker.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+CapabilityBoundingSet=CAP_NET_ADMIN
+UMask=0077
+RuntimeDirectory=awgdash-speed
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/run/awgdash-speed
+TimeoutStartSec=12

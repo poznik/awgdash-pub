@@ -543,7 +543,7 @@ func TestBackupTaskFollowsCopyAge(t *testing.T) {
 // taskQueue вынимает из страницы названия дел: когда очередь не та, в отказе видно, какое
 // именно дело в неё попало, а не только то, что карточка есть.
 func taskQueue(body string) string {
-	const mark = `<div class="task__what">`
+	const mark = `<div><strong>`
 	var out []string
 	for {
 		i := strings.Index(body, mark)
@@ -551,7 +551,7 @@ func taskQueue(body string) string {
 			return strings.Join(out, "; ")
 		}
 		body = body[i+len(mark):]
-		if j := strings.Index(body, "</div>"); j >= 0 {
+		if j := strings.Index(body, "</strong>"); j >= 0 {
 			out = append(out, body[:j])
 		}
 	}

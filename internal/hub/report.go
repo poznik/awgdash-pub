@@ -58,6 +58,9 @@ func (h *Hub) StatusText(ctx context.Context) (string, error) {
 			return "", err
 		}
 		for _, i := range ifaces {
+			if i.Archived() {
+				continue
+			}
 			fmt.Fprintf(&sb, "%s · %s · %s · %s\n", telegram.Esc(i.Name), i.Mode, unitWord(i.UnitActive), verifyWord(i.LastVerifyOK))
 		}
 	}
@@ -87,6 +90,9 @@ func (h *Hub) OnlineText(ctx context.Context, arg string) (string, error) {
 			return "", err
 		}
 		for _, i := range ifaces {
+			if i.Archived() {
+				continue
+			}
 			if arg != "" && strings.HasPrefix(arg, "awg") && !strings.EqualFold(i.Name, arg) {
 				continue
 			}
@@ -197,6 +203,9 @@ func (h *Hub) ServerText(ctx context.Context, slug string) (string, error) {
 	}
 	st := h.Status()
 	for _, i := range ifaces {
+		if i.Archived() {
+			continue
+		}
 		fmt.Fprintf(&sb, "\n<b>%s</b> · %s · %s · %s\nустройств %d, онлайн %d · порт %d · MTU %d",
 			telegram.Esc(i.Name), i.Mode, unitWord(i.UnitActive), verifyWord(i.LastVerifyOK),
 			st.Peers[i.ID], st.Online[i.ID], i.ListenPort, i.MTU)
@@ -215,6 +224,9 @@ func (h *Hub) serverPeerIDs(ctx context.Context, serverID int64) ([]int64, error
 	}
 	var out []int64
 	for _, i := range ifaces {
+		if i.Archived() {
+			continue
+		}
 		ids, err := h.Store.InterfacePeerIDs(ctx, i.ID)
 		if err != nil {
 			return nil, err

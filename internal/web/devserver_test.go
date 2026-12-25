@@ -186,6 +186,29 @@ func TestDevServer(t *testing.T) {
 		}
 	}
 
+	// История для проверки столбцов, долей и границы месяца. Сутки выше
+	// оставляем без изменений. У Павла три устройства с разными долями.
+	if os.Getenv("AWGDASH_STAND_TRAFFIC") != "" {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for index, id := range peerIDs[2:5] {
+			for h := 25; h < 90*24; h++ {
+				ts := now.Truncate(time.Hour).Add(-time.Duration(h) * time.Hour)
+				size := (1 + math.Cos(float64(ts.Day()+2*index)*1.79)*0.71) * float64(10_000_000+rnd.Int63n(120_000_000))
+				down := int64(size) / int64(1+index)
+				if _, err := tx.Exec("INSERT INTO traffic_1h (bucket,peer_id,rx,tx) VALUES (?,?,?,?)", ts.Unix(), id, down/int64(8-3*index), down); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// --- метрики хоста за сутки (с провалом «панель не работала»)
 	for _, s := range []struct {
 		id            int64

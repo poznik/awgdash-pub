@@ -97,7 +97,7 @@ func (h *Hub) AllIfaceChoices(ctx context.Context, filter *store.User) ([]IfaceC
 			title = i.Name
 		}
 		out = append(out, IfaceChoice{InterfaceID: i.ID, ServerID: i.ServerID, Server: title, Slug: srv.Slug,
-			Flag: srv.Flag(), Interface: i.Name, Subnet: i.Subnet, Local: srv.Local(), Own: i.Mode == ModeOwn,
+			Flag: srv.Flag(), Interface: i.Name, Subnet: i.Subnet, Local: srv.Local(), Own: !i.Archived() && i.Mode == ModeOwn,
 			DNS: i.DefaultDNS, MTU: i.MTU, Keepalive: i.DefaultKeepalive, AllowedIPs: i.DefaultAllowedIPs})
 	}
 	// Локальный сервер первым: он же предлагается по умолчанию.

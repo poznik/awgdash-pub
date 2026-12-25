@@ -51,24 +51,22 @@ func parkVerdict(d *dashboardData) verdict {
 	case alive < len(d.Servers):
 		v.Head, v.Crit = "Часть парка молчит.", true
 	}
-	for _, t := range d.Tasks {
-		if t.Verdict == "" {
-			continue
-		}
-		if t.Level == "crit" {
-			v.Bad, v.Crit = t.Verdict, true
-			break
-		}
-		if v.Bad == "" && t.Level == "warn" {
-			v.Bad = t.Verdict
+	if len(d.Tasks) > 0 {
+		first := d.Tasks[0]
+		if alive == len(d.Servers) {
+			v.Head = first.Verdict
+			if v.Head == "" {
+				v.Head = first.What
+			}
+			v.Crit = first.Level == "crit"
+		} else if alive > 0 {
+			v.Bad = first.Verdict
 		}
 	}
-	v.Why = fmt.Sprintf("%s в туннеле, %s из %s отвечают.",
-		plural(d.DevicesOn, "устройство", "устройства", "устройств"),
-		plural(alive, "сервер", "сервера", "серверов"),
-		plural(len(d.Servers), "", "", ""))
+	v.Why = fmt.Sprintf("%s в туннеле · серверов на связи %d из %d",
+		plural(d.DevicesOn, "устройство", "устройства", "устройств"), alive, len(d.Servers))
 	if n := len(d.Tasks); n > 0 {
-		v.Why += " " + plural(n, "активная задача ожидает", "активные задачи ожидают", "активных задач ожидают") + "."
+		v.Why += " · " + plural(n, "дело", "дела", "дел")
 	}
 	return v
 }
@@ -115,7 +113,16 @@ func (s *Server) parkTasks(ctx context.Context, d *dashboardData, cfg store.Noti
 				Why: fmt.Sprintf("порог тревоги %.1f", cfg.LoadHigh), Href: "/servers/" + srv.Slug, Action: "Открыть сервер"})
 		}
 	}
+	stale := map[int64]bool{}
+	for _, srv := range d.Servers {
+		stale[srv.ID] = srv.Stale
+	}
 	for _, i := range d.Interfaces {
+		if i.Dry && !stale[i.ServerID] {
+			out = append(out, task{Level: "crit", What: i.Name + ": нет новых рукопожатий",
+				Why:  "Больше 15 минут нет новых подключений. Проверьте доступность адреса и связь с клиентами.",
+				Href: "/interfaces/" + itoa(i.ID), Action: "Проверить пиры", Verdict: i.Name + ": возможна блокировка адреса."})
+		}
 		// Интерфейса нет на сервере: это не поломка туннеля, а забытая запись — на ней висят
 		// устройства и история, поэтому панель предлагает убрать её руками (FR-1.9).
 		if i.Status == store.StatusGone {
@@ -155,7 +162,7 @@ func (s *Server) parkTasks(ctx context.Context, d *dashboardData, cfg store.Noti
 			What: fmt.Sprintf("%s выведен, но на нём осталось %s", srv.Title, plural(b.Devices, "устройство", "устройства", "устройств")),
 			Why: fmt.Sprintf("у %s: эти конфиги уже не работают — раздайте людям новые на живом сервере, потом сервер можно удалить из панели",
 				plural(b.Users, "пользователя", "пользователей", "пользователей")),
-			Href: "/servers/" + srv.Slug, Action: "Открыть сервер",
+			Href: "/devices?server=" + srv.Slug + "&order=owner", Action: "Кого перевести",
 			Verdict: ""})
 	}
 	if expired, err := s.Hub.Store.ExpiredUsers(ctx); err == nil && len(expired) > 0 {
@@ -183,7 +190,12 @@ func (s *Server) parkTasks(ctx context.Context, d *dashboardData, cfg store.Noti
 				Why: "расписание — ежедневно в 03:30; проверьте журнал панели", Href: "/settings", Action: "Настройки"})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Level) < rank(out[j].Level) })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Level == out[j].Level {
+			return out[i].Verdict != "" && out[j].Verdict == ""
+		}
+		return rank(out[i].Level) < rank(out[j].Level)
+	})
 	return out
 }
 
@@ -205,7 +217,7 @@ func pctOf(used, total uint64) int {
 }
 
 // say — фраза о сервере: что происходит прямо сейчас, человеческими словами.
-func (s *Server) say(c serverCard) string {
+func (s *Server) say(c serverCard, cfg store.NotifyConfig) string {
 	if c.Stale {
 		return "Узел не отвечает — последняя связь " + s.fmtAge(c.LastSeenAt) + " назад. Данные ниже с того момента."
 	}
@@ -216,22 +228,36 @@ func (s *Server) say(c serverCard) string {
 		head = "Пиров на интерфейсах пока нет."
 	}
 	var bad []string
-	if p := pctOf(c.Metric.DiskUsed, c.Metric.DiskTotal); p >= 85 {
+	if p := pctOf(c.Metric.DiskUsed, c.Metric.DiskTotal); p >= cfg.DiskHigh {
 		bad = append(bad, fmt.Sprintf("диск занят на %d %%", p))
 	}
-	if p := pctOf(c.Metric.MemUsed, c.Metric.MemTotal); p >= 90 {
+	if p := pctOf(c.Metric.MemUsed, c.Metric.MemTotal); p >= cfg.MemHigh {
 		bad = append(bad, fmt.Sprintf("память занята на %d %%", p))
 	}
-	if c.Metric.Load1 > 2 {
+	if cfg.LoadHigh > 0 && c.Metric.Load1 > cfg.LoadHigh {
 		bad = append(bad, fmt.Sprintf("нагрузка %.2f", c.Metric.Load1))
 	}
 	if c.RebootRequired {
 		bad = append(bad, "ядро ждёт перезагрузки")
 	}
+	for _, i := range c.Interfaces {
+		switch {
+		case i.Status == store.StatusGone:
+			bad = append(bad, i.Name+" исчез с сервера")
+		case !i.UnitActive:
+			bad = append(bad, i.Name+" не поднят")
+		case i.Dry:
+			bad = append(bad, i.Name+" без новых рукопожатий более 15 минут")
+		case i.LastVerifyOK != nil && !*i.LastVerifyOK:
+			bad = append(bad, i.Name+": обфускация расходится")
+		case i.Unassigned > 0:
+			bad = append(bad, i.Name+": "+plural(i.Unassigned, "пир", "пира", "пиров")+" без владельца")
+		}
+	}
 	if len(bad) == 0 {
 		return head + " Место, память и нагрузка в норме."
 	}
-	return head + " Но " + joinRu(bad) + "."
+	return joinRu(bad) + "."
 }
 
 func joinRu(parts []string) string {
@@ -257,9 +283,15 @@ func joinRu(parts []string) string {
 
 // parkTop — кто грузит канал сейчас, по всему парку. Возвращает тройку и сколько осталось за ней.
 // Пиры приходят уже загруженными: обзор и так их читал, второй проход по 600 строкам был лишним.
-func (s *Server) parkTop(ctx context.Context, byIface map[int64][]store.PeerRow) ([]topDevice, int) {
+func (s *Server) parkTop(ctx context.Context, byIface map[int64][]store.PeerRow, servers []serverCard) ([]topDevice, int) {
 	var out []topDevice
-	for _, peers := range byIface {
+	owners := map[int64]*serverCard{}
+	for j := range servers {
+		for _, iface := range servers[j].Interfaces {
+			owners[iface.ID] = &servers[j]
+		}
+	}
+	for iface, peers := range byIface {
 		ids := make([]int64, 0, len(peers))
 		byDevice := map[int64]int64{}
 		for _, p := range peers {
@@ -282,7 +314,7 @@ func (s *Server) parkTop(ctx context.Context, byIface map[int64][]store.PeerRow)
 			}
 		}
 		names := map[int64]store.Device{}
-		if devs, err := s.Hub.Store.DevicesByIDs(ctx, loud); err == nil {
+		if devs, err := s.Hub.Store.DeviceLabels(ctx, loud); err == nil {
 			for _, d := range devs {
 				names[d.ID] = d
 			}
@@ -291,6 +323,10 @@ func (s *Server) parkTop(ctx context.Context, byIface map[int64][]store.PeerRow)
 			sp, ok := speeds[p.ID]
 			if !ok || (sp.RxBps == 0 && sp.TxBps == 0) {
 				continue
+			}
+			if srv := owners[iface]; srv != nil {
+				srv.Speed.TxBps += sp.TxBps
+				srv.Speed.RxBps += sp.RxBps
 			}
 			row := topDevice{Name: shortKey(p.PublicKey), RxBps: sp.RxBps, TxBps: sp.TxBps}
 			if dev, ok := names[byDevice[p.ID]]; ok {
@@ -315,7 +351,7 @@ func (s *Server) parkSeries(ctx context.Context, ifaces []ifaceCard) []store.Poi
 	merged := map[int64]*store.Point{}
 	var order []int64
 	for _, i := range ifaces {
-		ts, rx, tx, err := s.Hub.Store.TrafficSeries(ctx, i.ID, time.Now().Add(-24*time.Hour), time.Hour)
+		ts, rx, tx, err := s.Hub.Store.TrafficSeries(ctx, i.ID, time.Now().Truncate(time.Hour).Add(-24*time.Hour), time.Hour)
 		if err != nil {
 			continue
 		}
@@ -347,7 +383,7 @@ func serverLevel(c serverCard, cfg store.NotifyConfig) string {
 		if i.Status == store.StatusGone {
 			continue
 		}
-		if !i.UnitActive || (i.LastVerifyOK != nil && !*i.LastVerifyOK) {
+		if i.Dry || !i.UnitActive || (i.LastVerifyOK != nil && !*i.LastVerifyOK) {
 			return "crit"
 		}
 	}
@@ -371,7 +407,7 @@ func serverLevel(c serverCard, cfg store.NotifyConfig) string {
 // fillCard считает всё, что карточке сервера нужно показать: фразу, уровень и три полосы.
 // Уровень и пороги те же, что у оповещателя, — панель и бот обязаны говорить одно и то же.
 func (s *Server) fillCard(c *serverCard, cfg store.NotifyConfig) {
-	c.Say = s.say(*c)
+	c.Say = s.say(*c, cfg)
 	c.DiskPct = pctOf(c.Metric.DiskUsed, c.Metric.DiskTotal)
 	c.MemPct = pctOf(c.Metric.MemUsed, c.Metric.MemTotal)
 	if cfg.LoadHigh > 0 {

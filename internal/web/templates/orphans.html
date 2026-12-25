@@ -4,15 +4,18 @@
   <a class="btn btn--sm back-link" href="/users">← Пользователи</a>
   {{template "flash" .}}
 
+  {{template "orphans-list" .}}
+</main>
+{{template "foot" .}}
+{{end}}
+{{define "orphans-list"}}
   <div class="listhead mt">
     <h1>Пиры-сироты</h1>
     <span class="pill">{{.Orphans}}</span>
   </div>
   <p class="small muted mt-xs">
-    Эти пиры стоят на интерфейсах, но панель не знает, чьи они: так приходят пиры из чужих панелей
-    и из ручной правки конфига. Приватного ключа у панели нет — выдать по ним конфиг нельзя, можно
-    только записать пира за человеком, чтобы он перестал считаться чужим. Пир, за которым никого
-    нет, сверка снимает с интерфейса как лишний.
+    Панель не нашла устройств с публичными ключами этих пиров. Так бывает после ручной настройки VPN.
+    Привяжите пира к пользователю, чтобы видеть его трафик в карточке. Выдать конфиг без приватного ключа клиента нельзя.
   </p>
 
   {{if .OrphanPeers}}
@@ -25,26 +28,31 @@
           <span class="card__title mono">{{.AllowedIPs}}</span>
           <span class="row__sub mono">{{short .PublicKey}}</span>
         </span>
-        <span class="row__val push">{{flag .Country}} {{.ServerTitle}} · <a class="mono" href="/interfaces/{{.InterfaceID}}">{{.Interface}}</a></span>
+        <span class="small push"><span class="nowrap">{{flag .Country}} {{.ServerTitle}}</span> · <a class="mono" href="/interfaces/{{.InterfaceID}}">{{.Interface}}</a></span>
       </div>
+      <p class="small muted mt-xs">Панель впервые увидела пира {{stamp .FirstSeenAt}}</p>
       <div class="card__foot">
+        {{if eq .Mode "own"}}<span class="pill pill--warn">Управление</span>{{else}}<span class="pill">Наблюдение</span>{{end}}
         <span class="pill{{if .InConf}}{{else}} pill--warn{{end}}">{{if .InConf}}есть в конфиге{{else}}только в рантайме{{end}}</span>
         {{if .HasPSK}}<span class="pill">PSK</span>{{end}}
-        <span class="row__val">{{if .LastHandshake.IsZero}}рукопожатий не было{{else}}последнее рукопожатие {{age .LastHandshake}} назад{{end}}</span>
-        <span class="row__val push" title="за сутки">{{bytes .Tx24}} ↓ · <span class="muted">{{bytes .Rx24}} ↑</span></span>
+        <span class="small muted">{{if .LastHandshake.IsZero}}рукопожатий не было{{else}}последнее рукопожатие {{age .LastHandshake}} назад{{end}}</span>
+        <span class="small push" title="за сутки">{{bytes .Tx24}} ↓ · <span class="muted">{{bytes .Rx24}} ↑</span></span>
       </div>
+      {{if eq .Mode "own"}}
+      <p class="small mt-xs">Если применить «Привести к панели» до привязки, панель удалит этого пира с интерфейса.</p>
+      {{end}}
       <form class="form mt" method="post" action="/interfaces/{{.InterfaceID}}/adopt">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="public_key" value="{{.PublicKey}}">
         <input type="hidden" name="back" value="/users/orphans">
-        <label>Кому записать
+        <label class="wide-sm">Пользователь
           <select name="user_id">
-            <option value="">— выберите человека —</option>
-            {{range $.Users}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+            <option value="">— выберите —</option>
+            {{range $.Owners}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
           </select>
         </label>
-        <label>Имя устройства<input type="text" name="name" value="{{adoptname .PublicKey}}" maxlength="32"></label>
-        <div class="btns wide"><button class="btn btn--sm btn--go" type="submit">Записать за человеком</button></div>
+        <label class="wide-sm">Имя устройства<input type="text" name="name" value="{{adoptname .PublicKey}}" maxlength="32"></label>
+        <div class="btns wide"><button class="btn btn--sm btn--go" type="submit">Привязать</button></div>
       </form>
     </section>
     {{end}}
@@ -52,6 +60,4 @@
   {{else}}
   <div class="card card--flat mt"><p class="muted">Ничьих пиров в парке нет — у каждого пира есть устройство и владелец.</p></div>
   {{end}}
-</main>
-{{template "foot" .}}
 {{end}}

@@ -1,0 +1,52 @@
+{{define "directory-controls"}}
+<form class="directory-form mt" method="get">
+  <input name="q" aria-label="Поиск устройств" placeholder="Имя, IP, интерфейс, ключ…" value="{{.Query}}">
+  {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
+  <select name="state" aria-label="Фильтр по состоянию">
+    <option value="">Все</option>
+    <option value="online" {{if eq .State "online"}}selected{{end}}>В туннеле</option>
+    <option value="silent" {{if eq .State "silent"}}selected{{end}}>Молчат 30+ дней</option>
+    <option value="never" {{if eq .State "never"}}selected{{end}}>Без рукопожатия</option>
+    <option value="keyless" {{if eq .State "keyless"}}selected{{end}}>Без ключа</option>
+    <option value="disabled" {{if eq .State "disabled"}}selected{{end}}>Отключены</option>
+  </select>
+  <select name="order" aria-label="Сортировка устройств">
+    <option value="">По имени</option>
+    <option value="volume" {{if eq .Order "volume"}}selected{{end}}>По трафику за сутки</option>
+    <option value="activity" {{if eq .Order "activity"}}selected{{end}}>По активности</option>
+    <option value="owner" {{if eq .Order "owner"}}selected{{end}}>По владельцу</option>
+  </select>
+  <button class="btn btn--sm" type="submit">Показать</button>
+  {{if or .State .Query .Order .Server}}<a class="small" href="?">Сбросить</a>{{end}}
+</form>
+{{end}}
+{{define "devices.html"}}
+{{template "head" .}}
+<main class="page">
+  {{template "flash" .}}
+  {{template "devices-list" .}}
+</main>
+{{template "foot" .}}
+{{end}}
+{{define "devices-list"}}
+  <div class="listhead"><h1>Устройства{{if .Directory.Server}} · {{.Directory.Server}}{{end}}</h1><span class="pill">{{.Total}}</span></div>
+  <nav class="subnav" aria-label="Списки"><a href="/users">Пользователи</a><a href="/devices" aria-current="page">Устройства</a></nav>
+  {{template "directory-controls" .Directory}}
+  <div class="card card--flat records mt">
+    <div class="directory-row labels"><span>Устройство</span><span>Владелец</span><span>Состояние</span><span>Сервер</span><span>За сутки ↓ ↑</span></div>
+    {{range .Directory.Views}}
+    <div class="directory-row">
+      <a class="row__name" href="/devices/{{.ID}}" data-sheet>{{.Name}}<span class="row__sub mono">{{.Address}}</span></a>
+      <a class="owner" href="/users/{{.UserID}}">{{.UserName}}</a>
+      <span class="state" title="{{.Say}}"><span class="dot dot--{{.Level}}"></span>{{.Short}}</span>
+      <a class="small" href="/servers/{{.Slug}}">{{flag .Country}} {{.Server}}<span class="row__sub mono">{{.Iface}}</span></a>
+      <span class="mono small">{{bytes .Tx24}} ↓ · {{bytes .Rx24}} ↑</span>
+    </div>
+    {{else}}<p class="muted">По этим условиям устройств нет.</p>{{end}}
+  </div>
+  {{if gt .Pages 1}}<div class="btns mt">
+    {{if .PrevPage}}<a class="btn btn--sm" href="{{.PrevPage}}">← назад</a>{{end}}
+    <span>{{.Page}} из {{.Pages}}</span>
+    {{if .NextPage}}<a class="btn btn--sm" href="{{.NextPage}}">дальше →</a>{{end}}
+  </div>{{end}}
+{{end}}

@@ -482,7 +482,7 @@ func TestInterfaceDefaultsThroughUI(t *testing.T) {
 
 	// Сохранение: запятая без пробела приводится к общему виду.
 	loc := e.action(t, "/interfaces/awg-t0/defaults", url.Values{
-		"dns": {"10.40.0.1,1.1.1.1"}, "keepalive": {"25"}, "allowed_ips": {"0.0.0.0/0"},
+		"dns": {"10.77.0.1,1.1.1.1"}, "keepalive": {"25"}, "allowed_ips": {"0.0.0.0/0"},
 	}, csrf)
 	if msg, bad := flashOf(t, loc); bad != "" || !strings.Contains(msg, "умолчания сохранены") {
 		t.Fatalf("сохранение умолчаний: ok=%q err=%q", msg, bad)
@@ -491,7 +491,7 @@ func TestInterfaceDefaultsThroughUI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if iface.DefaultDNS != "10.40.0.1, 1.1.1.1" || iface.DefaultKeepalive != 25 || iface.DefaultAllowedIPs != "0.0.0.0/0" {
+	if iface.DefaultDNS != "10.77.0.1, 1.1.1.1" || iface.DefaultKeepalive != 25 || iface.DefaultAllowedIPs != "0.0.0.0/0" {
 		t.Fatalf("умолчания не записались: %q %d %q", iface.DefaultDNS, iface.DefaultKeepalive, iface.DefaultAllowedIPs)
 	}
 	if entries, _ := e.store.Audit(ctx, store.AuditFilter{Action: "interface.defaults"}); len(entries) != 1 {
@@ -500,7 +500,7 @@ func TestInterfaceDefaultsThroughUI(t *testing.T) {
 
 	// Выданный конфиг собирается в момент выдачи и берёт новые умолчания.
 	_, conf := e.get(t, devPath)
-	for _, want := range []string{"DNS = 10.40.0.1, 1.1.1.1\n", "AllowedIPs = 0.0.0.0/0\n", "PersistentKeepalive = 25\n"} {
+	for _, want := range []string{"DNS = 10.77.0.1, 1.1.1.1\n", "AllowedIPs = 0.0.0.0/0\n", "PersistentKeepalive = 25\n"} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("в конфиге нет %q:\n%s", want, conf)
 		}
@@ -516,13 +516,13 @@ func TestInterfaceDefaultsThroughUI(t *testing.T) {
 
 	// Пустой AllowedIPs оставил бы конфиг без маршрутов.
 	loc = e.action(t, "/interfaces/awg-t0/defaults", url.Values{
-		"dns": {"10.40.0.1"}, "keepalive": {"25"}, "allowed_ips": {"  "},
+		"dns": {"10.77.0.1"}, "keepalive": {"25"}, "allowed_ips": {"  "},
 	}, csrf)
 	if _, bad := flashOf(t, loc); !strings.Contains(bad, "AllowedIPs") {
 		t.Fatalf("пустой AllowedIPs принят: err=%q", bad)
 	}
 	// Оба отказа ничего не сохранили.
-	if iface, _ = e.hub.Interface(ctx, e.iface.ID); iface.DefaultDNS != "10.40.0.1, 1.1.1.1" {
+	if iface, _ = e.hub.Interface(ctx, e.iface.ID); iface.DefaultDNS != "10.77.0.1, 1.1.1.1" {
 		t.Fatalf("после отказа умолчания изменились: %q", iface.DefaultDNS)
 	}
 
@@ -551,7 +551,7 @@ func TestInterfaceDefaultsThroughUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.action(t, "/interfaces/awg-t0/defaults", url.Values{
-		"dns": {"10.40.0.1"}, "keepalive": {"0"}, "allowed_ips": {"0.0.0.0/0"},
+		"dns": {"10.77.0.1"}, "keepalive": {"0"}, "allowed_ips": {"0.0.0.0/0"},
 	}, csrf)
 	if _, conf = e.get(t, devPath); !strings.Contains(conf, "DNS = 9.9.9.9\n") {
 		t.Fatalf("переопределение устройства потеряно:\n%s", conf)
@@ -582,17 +582,25 @@ func TestOrphanPeersHaveTheirOwnPlace(t *testing.T) {
 	}
 
 	_, body := e.get(t, "/users")
-	if !strings.Contains(body, "Пиры-сироты") || !strings.Contains(body, "3 пира") {
+	if !strings.Contains(body, "Пиры-сироты") || !strings.Contains(body, "3 пира") || !strings.Contains(body, "orphan-link") {
 		t.Fatal("в списке людей нет строки о ничьих пирах со счётчиком")
 	}
 	resp, page := e.get(t, "/users/orphans")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("страница сирот: %d", resp.StatusCode)
 	}
-	for _, want := range []string{"10.20.0.70/32", "10.20.0.71/32", "10.20.0.72/32", "Хозяин", "awg-t0"} {
+	for _, want := range []string{"10.20.0.70/32", "10.20.0.71/32", "10.20.0.72/32", "Хозяин", "awg-t0", "Панель впервые увидела пира " + now.Add(-time.Hour).UTC().Format("02.01.2006 в 15:04"), "Привести к панели"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("на странице сирот нет %q", want)
 		}
+	}
+
+	if err := e.store.SetInterfaceMode(ctx, e.iface.ID, "observe"); err != nil {
+		t.Fatal(err)
+	}
+	_, observed := e.get(t, "/users/orphans")
+	if !strings.Contains(observed, "Наблюдение") || strings.Contains(observed, "Привести к панели") {
+		t.Fatal("на наблюдаемом интерфейсе не должно быть предупреждения о снятии пира")
 	}
 
 	// Привязка возвращает на ту же страницу, а привязанный пир уходит из списка.

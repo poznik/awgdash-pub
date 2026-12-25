@@ -77,8 +77,8 @@ func (s *Store) CreateUser(ctx context.Context, u User) (int64, string, error) {
 		return 0, "", err
 	}
 	now := time.Now().Unix()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO users (name, name_ci, note, self_service, max_devices, default_interface_id, allowed_interfaces, status, expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO users (id, name, name_ci, note, self_service, max_devices, default_interface_id, allowed_interfaces, status, expires_at, created_at, updated_at)
+		VALUES ((SELECT max_id+1 FROM traffic_identity_highwater WHERE scope='user'),?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
 		name, strings.ToLower(name), u.Note, b2i(u.SelfService), u.MaxDevices, nullID(u.DefaultInterfaceID),
 		formatIDs(u.AllowedInterfaces), nullTime(u.ExpiresAt), now, now)
 	if err != nil {
@@ -158,6 +158,9 @@ func (s *Store) RestoreUser(ctx context.Context, id int64) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE devices SET status = 'disabled', deleted_at = NULL, updated_at = ? WHERE user_id = ? AND deleted_at IS NOT NULL`, now, id); err != nil {
+		return err
+	}
+	if err := checkRestoredRules(ctx, tx, "user_id = ?", id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO user_links (user_id, token, created_at) VALUES (?, ?, ?)`, id, mustToken(), now); err != nil {
@@ -247,13 +250,15 @@ func (s *Store) ExpireUsers(ctx context.Context) ([]int64, error) {
 
 // UserFilter — параметры списка пользователей (FR-2.6).
 type UserFilter struct {
-	Query       string // поиск по имени и заметке
-	Status      string // "" | active | disabled
-	SelfService bool   // только с самообслуживанием
-	Online      bool   // только с хендшейком за OnlineWindow
-	Deleted     bool   // корзина вместо активных
-	Limit       int
-	Offset      int
+	Order              string
+	Inactive, Expiring bool
+	Query              string // поиск по имени и заметке
+	Status             string // "" | active | disabled
+	SelfService        bool   // только с самообслуживанием
+	Online             bool   // только с хендшейком за OnlineWindow
+	Deleted            bool   // корзина вместо активных
+	Limit              int
+	Offset             int
 }
 
 // userColumns — колонки самого пользователя. Всё, что требует обхода устройств, пиров и трафика,
@@ -289,6 +294,25 @@ func (s *Store) Users(ctx context.Context, f UserFilter) ([]User, int, error) {
 			WHERE d.user_id = u.id AND d.deleted_at IS NULL AND st.last_handshake >= ?)`)
 		args = append(args, time.Now().Add(-OnlineWindow).Unix())
 	}
+	activity := `(SELECT MAX(st.last_handshake) FROM devices d JOIN peers p ON p.device_id=d.id
+		JOIN peer_state st ON st.peer_id=p.id WHERE d.user_id=u.id AND d.deleted_at IS NULL)`
+	if f.Inactive {
+		where = append(where, `u.created_at <= ? AND COALESCE(`+activity+`,0) <= ?`)
+		cutoff := time.Now().AddDate(0, 0, -30).Unix()
+		args = append(args, cutoff, cutoff)
+	}
+	if f.Expiring {
+		now := time.Now()
+		where = append(where, `u.expires_at BETWEEN ? AND ?`)
+		args = append(args, now.Unix(), now.AddDate(0, 0, 7).Unix())
+	}
+	order := "u.name_ci, u.id"
+	switch f.Order {
+	case "activity":
+		order = activity + " DESC, " + order
+	case "expiry":
+		order = "NULLIF(u.expires_at,0) ASC NULLS LAST, " + order
+	}
 	cond := strings.Join(where, " AND ")
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users u WHERE `+cond, args...).Scan(&total); err != nil {
@@ -298,7 +322,7 @@ func (s *Store) Users(ctx context.Context, f UserFilter) ([]User, int, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	q := `SELECT ` + userColumns + ` FROM users u WHERE ` + cond + ` ORDER BY u.name_ci LIMIT ? OFFSET ?`
+	q := `SELECT ` + userColumns + ` FROM users u WHERE ` + cond + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	qargs := append([]any{}, args...)
 	qargs = append(qargs, limit, f.Offset)
 	rows, err := s.db.QueryContext(ctx, q, qargs...)

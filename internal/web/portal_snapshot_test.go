@@ -20,12 +20,11 @@ func TestPortalSnapshot(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 
-	// Парк как живой: четыре сервера под управлением — на них и проверяется, что выбор
-	// умещается в телефонный экран.
+	// Проверяем, что выбор из четырёх серверов умещается на экране телефона.
 	park := []struct{ slug, title, country, iface, subnet string }{
-		{"kz", "Казахстан", "KZ", "awg-kz", "10.30.0.0/24"},
-		{"hel", "Финляндия", "FI", "awg-hel", "10.8.0.0/24"},
-		{"ru", "Россия (хаб)", "RU", "awg-ru", "10.40.0.0/23"},
+		{"east", "Восточный узел", "KZ", "awg-east", "10.71.0.0/24"},
+		{"north", "Северный узел", "FI", "awg-north", "10.72.0.0/24"},
+		{"west", "Западный узел", "NL", "awg-west", "10.73.0.0/24"},
 	}
 	for i, p := range park {
 		srv, err := e.store.AddServer(ctx, store.NewServer{Slug: p.slug, Title: p.title, NodePort: 10089 + i, Country: p.country})
@@ -33,7 +32,7 @@ func TestPortalSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		id, err := e.store.UpsertInterface(ctx, srv.ID, p.iface, store.InterfaceFacts{
-			Subnet: p.subnet, ServerAddress: "10.30.0.1/24", ListenPort: 443, MTU: 1280, IsAWG: true})
+			Subnet: p.subnet, ServerAddress: fmt.Sprintf("10.%d.0.1/24", 71+i), ListenPort: 443, MTU: 1280, IsAWG: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +45,7 @@ func TestPortalSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"iPhone 16 PM RU", "MBA RU"} {
+	for _, name := range []string{"Телефон", "Ноутбук"} {
 		if _, err := e.hub.CreateDevice(ctx, hub.NewDevice{UserID: uid, InterfaceID: e.iface.ID, Name: name,
 			Preset: store.PresetPhone, CreatedBy: "admin", Actor: store.ActorAdmin}); err != nil {
 			t.Fatal(err)

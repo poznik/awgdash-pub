@@ -1,0 +1,94 @@
+/* Устройство открывается внутри уже открытой панели владельца. */
+.user-sheet .gear-card { cursor: pointer; }
+.user-sheet .gear-card:hover { border-color: var(--color-rule-2); }
+.user-sheet .gear-card :is(.gear-menu,.gear-tools) { cursor: auto; }
+.user-sheet .audit-row [data-do=journal-device] { min-height: 20px; padding: 0; font-size: inherit; }
+.unit-head { flex: none; padding: 9px var(--panel-pad) 12px; overflow-wrap: anywhere; }
+.unit-head .line { margin-inline: -5px; }
+.user-sheet .unit-head [data-do=close] { width: 38px; height: 38px; color: var(--color-muted); }
+.unit-head [data-do=close] .icon { width: 21px; height: 21px; }
+.unit-who { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-top: 8px; }
+.unit-who h2 { font-size: 21px; line-height: 1.25; font-weight: 780; }
+.unit-head .profile-statusline { gap: 3px 12px; }
+.unit-ip { font-family: var(--font-mono); }
+.unit-view [data-do=unit-owner] { max-width: 48%; min-width: 0; white-space: normal; text-align: right; }
+.profile-config { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+.device-qr {
+  width: min(100%,var(--qr-side,270px) + 14px); aspect-ratio: 1; margin-inline: auto; padding: 6px;
+  border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow-card);
+  display: grid; place-items: center; text-align: center; font-size: 13px;
+  background: #fff; color: #302c28;
+}
+.device-qr svg { width: 100%; display: block; }
+.device-qr + .hint { text-align: center; margin: -4px 0 3px; }
+.profile-config .actions > button { flex: 1 1 auto; }
+.profile-config .panel-block { padding-block: 7px; }
+.profile-config .panel-block[open] { padding-bottom: 14px; }
+.profile-config pre {
+  padding: 13px; font: 12px/1.65 var(--font-mono); border-radius: 9px;
+  background: var(--color-paper); white-space: pre-wrap; user-select: all;
+}
+.profile-config [data-do=owner-access] { justify-self: start; }
+.user-sheet #device-settings > * { margin: 0; }
+#device-settings h4 { border-top: 1px solid var(--line); padding-top: 15px; }
+.unit-view .access-inputs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.unit-view .device-fact {
+  display: flex; gap: 5px 16px; justify-content: space-between; align-items: baseline;
+  font-size: 13px; margin-top: 10px;
+}
+.device-fact > span { color: var(--color-muted); }
+.device-fact b { max-width: 62%; font-weight: 650; text-align: right; }
+.device-fact .act.plain { padding: 0; font-size: inherit; min-height: 0; }
+.unit-view .interface-info, .client-defaults { border-radius: 9px; background: var(--color-paper); padding: 8px 12px; }
+.interface-info[open], .client-defaults { padding-bottom: 13px; }
+.interface-info summary { color: var(--active); }
+
+.rate-pair, .usage-grid {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px;
+  font-size: 13px; font-weight: 550; color: var(--color-muted); font-variant-numeric: tabular-nums;
+}
+.rate-pair b, .usage-grid b { display: block; color: var(--color-ink); margin-top: 3px; font-size: 20px; }
+.rate-pair > :first-child { color: var(--sea); }
+.rate-pair > :last-child { border-left: 1px solid var(--line); padding-left: 16px; color: var(--active); }
+.device-speed .device-fact { padding-top: 10px; border-top: 1px solid var(--line); }
+.traffic-table { max-height: 330px; overflow: auto; scrollbar-width: thin; }
+.traffic-table table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.traffic-table :is(th,td) {
+  text-align: right; padding: 9px 0 9px 5px; font-weight: 550;
+  border-bottom: 1px solid var(--line);
+}
+.traffic-table th:first-child { text-align: left; padding-left: 0; }
+.traffic-table thead th {
+  position: sticky; top: 0; font-size: 12px; font-weight: 650;
+  background: var(--color-card); color: var(--color-muted);
+}
+.traffic-table tr:last-child td, .traffic-table tbody tr:last-child th { border: 0; }
+.traffic-table td:last-child { font-weight: 700; }
+.usage-grid { grid-template-columns: repeat(5,minmax(0,1fr)); font-size: 12px; }
+.usage-grid b { font-size: 14px; }
+.device-next { border-left: 3px solid var(--sea); padding: 4px 0 4px 11px; }
+.unit-view .panel-block .check { flex-wrap: nowrap; }
+@media (max-width:560px) {
+  .unit-head { padding-block: 5px 9px; }
+  .unit-who { gap: 3px; align-items: start; margin-top: 4px; }
+  .unit-who h2 { font-size: 18px; }
+  .unit-who [data-do=unit-owner] { max-width: 39%; min-height: 24px; }
+  .unit-view .profile-tabs button { font-size: 13px; }
+  .unit-head .profile-statusline { font-size: 11px; gap: 3px 7px; }
+  .device-qr { width: min(100%,var(--qr-side,237px) + 8px); padding: 3px; }
+  .profile-config { gap: 12px; }
+  .profile-config .actions { gap: 7px; }
+  .profile-config .actions .act { min-height: 44px; }
+  .unit-view .device-fact { font-size: 12px; gap: 8px; }
+  .rate-pair b { font-size: 16px; }
+  .usage-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .traffic-table table { font-size: 11px; }
+  .traffic-table thead th { font-size: 11px; }
+  .traffic-table :is(th,td) { padding-left: 2px; }
+}
+@media (max-width:365px) {
+  .device-qr { width: min(100%,var(--qr-side,237px) + 2px); padding: 0; }
+  .unit-view .profile-tabs button { font-size: 11.5px; }
+  .usage-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .traffic-table thead th { font-size: 10px; }
+}

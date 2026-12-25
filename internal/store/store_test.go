@@ -71,10 +71,10 @@ func TestApplySampleDeltasAndResets(t *testing.T) {
 	if r.Rows != 1 || r.NewPeers != 0 {
 		t.Fatalf("вторая выборка: %+v", r)
 	}
-	// Третья: сброс счётчиков у A (рестарт интерфейса) — дельта считается от нуля; B исчез.
+	// Третья: после сброса у A ставим новую базу без начисления, B исчез.
 	a.Rx, a.Tx = 300, 100
 	r, _ = s.ApplySample(ctx, iface, t0.Add(30*time.Second), []PeerSample{a}, 180*time.Second)
-	if r.Resets != 1 || r.Rows != 1 {
+	if r.Resets != 1 || r.Rows != 0 {
 		t.Fatalf("третья выборка: %+v", r)
 	}
 	peers, err := s.Peers(ctx, iface, true)
@@ -92,7 +92,7 @@ func TestApplySampleDeltasAndResets(t *testing.T) {
 			pb = p
 		}
 	}
-	if pa.RxTotal != 600+300 || pa.TxTotal != 200+100 || pa.Endpoint != "1.2.3.4:5" || pa.LastHandshake.IsZero() {
+	if pa.RxTotal != 600 || pa.TxTotal != 200 || pa.Endpoint != "1.2.3.4:5" || pa.LastHandshake.IsZero() {
 		t.Fatalf("A = %+v", pa)
 	}
 	if pb.RemovedAt.IsZero() {
@@ -193,11 +193,11 @@ func TestSetInterfaceDefaultsValidates(t *testing.T) {
 	}
 
 	// IPv4, IPv6 и лишние пробелы — законный список; он приводится к общему виду.
-	if err := s.SetInterfaceDefaults(ctx, id, " 10.40.0.1,2606:4700:4700::1111 ", 25, "0.0.0.0/0,::/0"); err != nil {
+	if err := s.SetInterfaceDefaults(ctx, id, " 10.77.0.1,2606:4700:4700::1111 ", 25, "0.0.0.0/0,::/0"); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := s.Interfaces(ctx, srvID)
-	if got := list[0].DefaultDNS; got != "10.40.0.1, 2606:4700:4700::1111" {
+	if got := list[0].DefaultDNS; got != "10.77.0.1, 2606:4700:4700::1111" {
 		t.Fatalf("DNS сохранён как %q", got)
 	}
 	if got := list[0].DefaultAllowedIPs; got != "0.0.0.0/0, ::/0" {
@@ -214,9 +214,9 @@ func TestSetInterfaceDefaultsValidates(t *testing.T) {
 		allowedIPs string
 	}{
 		{"имя вместо адреса", "dns.дома", 25, "0.0.0.0/0"},
-		{"подсеть вместо адреса", "10.40.0.0/24", 25, "0.0.0.0/0"},
-		{"пустой AllowedIPs", "10.40.0.1", 25, " , "},
-		{"keepalive вне диапазона", "10.40.0.1", 70000, "0.0.0.0/0"},
+		{"подсеть вместо адреса", "10.77.0.0/24", 25, "0.0.0.0/0"},
+		{"пустой AllowedIPs", "10.77.0.1", 25, " , "},
+		{"keepalive вне диапазона", "10.77.0.1", 70000, "0.0.0.0/0"},
 	} {
 		if err := s.SetInterfaceDefaults(ctx, id, c.dns, c.keepalive, c.allowedIPs); err == nil {
 			t.Fatalf("%s: принято без ошибки", c.name)

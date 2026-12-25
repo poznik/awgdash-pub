@@ -17,17 +17,19 @@ func (s *Server) funcs() template.FuncMap {
 		// bytes принимает любое целое: размеры приходят и uint64 (счётчики трафика), и int64
 		// (размер файла копии). Шаблон падал на несовпадении типа — при живых копиях страница
 		// настроек не открывалась вовсе.
-		"bytes":     fmtBytesAny,
-		"bps":       fmtBps,
-		"age":       s.fmtAge,
-		"when":      s.fmtWhen,
-		"date":      s.fmtDate,
-		"short":     shortKey,
-		"adoptname": adoptName,
-		"ua":        uaShort,
-		"pct":       pct,
-		"join":      strings.Join,
-		"state":     func(t time.Time) string { l, _ := hub.PeerState(t, time.Now()); return l },
+		"bytes":        fmtBytesAny,
+		"trafficBytes": trafficBytes,
+		"bps":          fmtBps,
+		"age":          s.fmtAge,
+		"when":         s.fmtWhen,
+		"stamp":        s.fmtStamp,
+		"date":         s.fmtDate,
+		"short":        shortKey,
+		"adoptname":    adoptName,
+		"ua":           uaShort,
+		"pct":          pct,
+		"join":         strings.Join,
+		"state":        func(t time.Time) string { l, _ := hub.PeerState(t, time.Now()); return l },
 		"stateClass": func(t time.Time) string {
 			_, c := hub.PeerState(t, time.Now())
 			return c
@@ -188,7 +190,7 @@ func countryFlag(code string) template.HTML {
 		return ""
 	}
 	switch code {
-	case "de", "fi", "ru", "kz", "nl", "us":
+	case "de", "fi", "edge", "kz", "nl", "us":
 		return template.HTML(`<svg class="flag" aria-hidden="true"><use href="#flag-` + code + `"/></svg>`)
 	}
 	return template.HTML(`<span class="flag flag--code">` + template.HTMLEscapeString(strings.ToUpper(code)) + `</span>`)

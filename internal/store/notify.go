@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 )
@@ -79,9 +80,23 @@ func (c NotifyConfig) Quiet(t time.Time) bool {
 
 // PendingEvents — события, ещё не ушедшие в Telegram, от старых к новым.
 func (s *Store) PendingEvents(ctx context.Context, limit int) ([]Event, error) {
+	return s.pending(ctx, "ORDER BY ts,id LIMIT ?", limit)
+}
+
+// DeliveryDue отделяет таймер повтора одного получателя от других и не даёт
+// отложенным до утра событиям вытеснить свежие критические из первой страницы.
+func (s *Store) DeliveryDue(ctx context.Context, recipient string, now, through time.Time, quiet bool, onlyID int64) ([]Event, error) {
+	return s.pending(ctx, `AND NOT EXISTS (SELECT 1 FROM telegram_delivery WHERE recipient=? AND outcome='retry' AND api_code=429 AND next_try>?)
+		AND NOT EXISTS (SELECT 1 FROM telegram_delivery d WHERE d.event_id=events.id AND d.recipient=?
+		AND (d.outcome<>'retry' OR d.next_try>?))
+		AND ((?<>0 AND id=?) OR (?=0 AND (severity='crit' OR (?=0 AND ts<=?))))
+		ORDER BY (severity='crit') DESC,ts,id LIMIT 1000`, recipient, now.Unix(), recipient, now.Unix(), onlyID, onlyID, onlyID, b2i(quiet), through.Unix())
+}
+
+func (s *Store) pending(ctx context.Context, tail string, args ...any) ([]Event, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, ts, kind, severity, COALESCE(server_id,0), COALESCE(interface_id,0),
 		COALESCE(peer_id,0), COALESCE(user_id,0), COALESCE(device_id,0), message, payload
-		FROM events WHERE notified_at IS NULL ORDER BY ts, id LIMIT ?`, limit)
+		FROM events WHERE notified_at IS NULL `+tail, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -101,23 +116,83 @@ func (s *Store) PendingEvents(ctx context.Context, limit int) ([]Event, error) {
 	return out, rows.Err()
 }
 
-// MarkNotified отмечает события отправленными (или сознательно пропущенными: выключенный вид,
-// подавленный повтор — второй раз к ним возвращаться незачем).
-func (s *Store) MarkNotified(ctx context.Context, ids []int64, at time.Time) error {
-	if len(ids) == 0 {
+// Delivery фиксирует исход для конкретного адресата. В таблице хранится отпечаток
+// получателя. Номер чата для отправки берётся только из актуального списка администраторов.
+type Delivery struct {
+	Recipient, Outcome string
+	At, Next           time.Time
+	Code               int
+}
+
+func (s *Store) RecordDelivery(ctx context.Context, ids []int64, recipients []string, d Delivery) error {
+	if len(ids) == 0 || len(recipients) == 0 {
 		return nil
 	}
-	args := append([]any{at.Unix()}, toArgs(ids)...)
-	_, err := s.db.ExecContext(ctx, `UPDATE events SET notified_at = ? WHERE id IN (`+placeholders(len(ids))+`)`, args...)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	next := int64(0)
+	if !d.Next.IsZero() {
+		next = d.Next.Add(time.Second - time.Nanosecond).Unix() // не повторять раньше retry_after
+	}
+	args := append([]any{d.Recipient, d.Outcome, d.At.Unix(), next, d.Code}, toArgs(ids)...)
+	_, err = tx.ExecContext(ctx, `INSERT INTO telegram_delivery(event_id,recipient,outcome,attempts,changed_at,next_try,api_code)
+		SELECT id,?,?,1,?,?,? FROM events WHERE notified_at IS NULL AND id IN (`+placeholders(len(ids))+`)
+		ON CONFLICT(event_id,recipient) DO UPDATE SET outcome=excluded.outcome,attempts=attempts+1,
+		changed_at=excluded.changed_at,next_try=excluded.next_try,api_code=excluded.api_code
+		WHERE telegram_delivery.outcome='retry'`, args...)
+	if err != nil {
+		return err
+	}
+	// Завершить именно эти события, когда известны исходы для всех действующих получателей.
+	if d.Outcome != "retry" {
+		if err = finishDelivery(ctx, tx, ids, recipients, d.At); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func finishDelivery(ctx context.Context, tx *sql.Tx, ids []int64, recipients []string, at time.Time) error {
+	q := `UPDATE events SET notified_at=? WHERE notified_at IS NULL`
+	args := []any{at.Unix()}
+	if len(ids) > 0 {
+		q += ` AND id IN (` + placeholders(len(ids)) + `)`
+		args = append(args, toArgs(ids)...)
+	}
+	q += ` AND (SELECT count(*) FROM telegram_delivery d WHERE d.event_id=events.id
+		AND d.outcome<>'retry' AND d.recipient IN (` + placeholders(len(recipients)) + `))=?`
+	for _, r := range recipients {
+		args = append(args, r)
+	}
+	_, err := tx.ExecContext(ctx, q, append(args, len(recipients))...)
 	return err
 }
 
-// SkipEventsBefore закрывает старую очередь без отправки. Нужно на первом запуске бота: иначе
-// в чат уедет вся история, накопленная до того, как у панели появился токен.
-func (s *Store) SkipEventsBefore(ctx context.Context, t time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE events SET notified_at = ? WHERE notified_at IS NULL AND ts < ?`, time.Now().Unix(), t.Unix())
-	if err != nil {
-		return 0, err
+// ReconcileDelivery учитывает удаление получателя между остановкой и запуском.
+func (s *Store) ReconcileDelivery(ctx context.Context, recipients []string, at time.Time) error {
+	if len(recipients) == 0 {
+		return nil
 	}
-	return res.RowsAffected()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := finishDelivery(ctx, tx, nil, recipients, at); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PendingSummary(ctx context.Context) (int, time.Time, error) {
+	var n int
+	var oldest sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),MIN(ts) FROM events WHERE notified_at IS NULL`).Scan(&n, &oldest)
+	if !oldest.Valid {
+		return n, time.Time{}, err
+	}
+	return n, time.Unix(oldest.Int64, 0), err
 }

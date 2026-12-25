@@ -95,9 +95,14 @@ func (c *Client) do(req *http.Request, out any) error {
 	}
 	var r apiResponse
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return fmt.Errorf("telegram: ответ не разобран (%d): %s", resp.StatusCode, trim(string(raw), 200))
+		// Тело ошибки прокси может содержать URL с токеном. Без ответа Bot API
+		// нельзя считать доставку завершённой даже при HTTP 400 или 403.
+		return fmt.Errorf("telegram: ответ не разобран (%d)", resp.StatusCode)
 	}
-	if !r.OK {
+	if !r.OK || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if r.ErrorCode == 0 || resp.StatusCode >= 500 {
+			r.ErrorCode = resp.StatusCode
+		}
 		return &Error{Code: r.ErrorCode, Message: r.Description, RetryAfter: time.Duration(r.Parameters.RetryAfter) * time.Second}
 	}
 	if out == nil {
@@ -184,11 +189,13 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 	return nil
 }
 
-// SendDocument отправляет файл (бэкап в личку администратора, §6.9).
+// SendDocument отправляет файл (бэкап в личку администратора, §6.9). Беззвучно: файл кладётся
+// в чат на хранение, читать в нём нечего.
 func (c *Client) SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	_ = mw.WriteField("disable_notification", "true")
 	if caption != "" {
 		_ = mw.WriteField("caption", caption)
 	}

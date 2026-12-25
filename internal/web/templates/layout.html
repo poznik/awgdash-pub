@@ -25,6 +25,9 @@
     <a href="/events" {{if eq .Section "events"}}aria-current="page"{{end}}>Журнал</a>
     <a href="/settings" {{if eq .Section "settings"}}aria-current="page"{{end}}>Настройки</a>
   </nav>
+  <form action="/devices" class="head-search" role="search">
+    <input type="search" name="q" autocomplete="off" aria-label="Поиск устройств по имени, владельцу, IP, интерфейсу или началу открытого ключа" placeholder="Поиск по IP…">
+  </form>
   <a class="top__me" href="/settings" title="{{.Admin}}">{{initial .Admin}}</a>
   <form method="post" action="/logout">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -63,13 +66,7 @@
   <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/></symbol>
   <symbol id="i-router" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="9" width="19" height="7" rx="2"/><path d="M6.5 12.5h.01M10 12.5h.01M18 12.5V8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M21.5 12h-3M5.5 12h-3"/></symbol>
-  <!-- Флаги стран парка рисунком: эмодзи-флаги в Windows не отображаются вовсе. -->
-  <symbol id="flag-de" viewBox="0 0 24 16"><rect width="24" height="16" fill="#111"/><rect y="5.33" width="24" height="5.34" fill="#dd0000"/><rect y="10.67" width="24" height="5.33" fill="#ffce00"/></symbol>
-  <symbol id="flag-ru" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect y="5.33" width="24" height="5.34" fill="#0039a6"/><rect y="10.67" width="24" height="5.33" fill="#d52b1e"/></symbol>
-  <symbol id="flag-nl" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="24" height="5.33" fill="#ae1c28"/><rect y="10.67" width="24" height="5.33" fill="#21468b"/></symbol>
-  <symbol id="flag-fi" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect x="6.5" width="4.5" height="16" fill="#003580"/><rect y="5.75" width="24" height="4.5" fill="#003580"/></symbol>
-  <symbol id="flag-kz" viewBox="0 0 24 16"><rect width="24" height="16" fill="#00afca"/><circle cx="12.5" cy="8" r="2.7" fill="#fec50c"/><g stroke="#fec50c" stroke-width="1" stroke-linecap="round"><path d="M12.5 2.6v1.5M12.5 11.9v1.5M6.6 8h1.5M16.9 8h1.5M8.3 3.8l1.1 1.1M15.6 11.1l1.1 1.1M16.7 3.8l-1.1 1.1M9.4 11.1l-1.1 1.1"/></g></symbol>
-  <symbol id="flag-us" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect width="24" height="2.28"/><rect y="4.56" width="24" height="2.28"/><rect y="9.12" width="24" height="2.28"/><rect y="13.7" width="24" height="2.28"/></g><rect width="11" height="8.6" fill="#3c3b6e"/></symbol>
+  {{template "flags"}}
 </svg>
 <footer class="sig">
   <span><b>awgdash</b>: Amnezia WG Dashboard · <a href="https://github.com/poznik" rel="noopener noreferrer" target="_blank">@poznik</a></span>
@@ -89,4 +86,14 @@
 
 {{define "empty"}}
 <main class="detail"><div class="empty"><div><div class="disp">{{.}}</div></div></div></main>
+{{end}}
+
+{{define "flags"}}
+  <!-- Флаги стран парка рисунком: эмодзи-флаги в Windows не отображаются вовсе. -->
+  <symbol id="flag-de" viewBox="0 0 24 16"><rect width="24" height="16" fill="#111"/><rect y="5.33" width="24" height="5.34" fill="#dd0000"/><rect y="10.67" width="24" height="5.33" fill="#ffce00"/></symbol>
+  <symbol id="flag-ru" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect y="5.33" width="24" height="5.34" fill="#0039a6"/><rect y="10.67" width="24" height="5.33" fill="#d52b1e"/></symbol>
+  <symbol id="flag-nl" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect width="24" height="5.33" fill="#ae1c28"/><rect y="10.67" width="24" height="5.33" fill="#21468b"/></symbol>
+  <symbol id="flag-fi" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><rect x="6.5" width="4.5" height="16" fill="#003580"/><rect y="5.75" width="24" height="4.5" fill="#003580"/></symbol>
+  <symbol id="flag-kz" viewBox="0 0 24 16"><rect width="24" height="16" fill="#00afca"/><circle cx="12.5" cy="8" r="2.7" fill="#fec50c"/><g stroke="#fec50c" stroke-width="1" stroke-linecap="round"><path d="M12.5 2.6v1.5M12.5 11.9v1.5M6.6 8h1.5M16.9 8h1.5M8.3 3.8l1.1 1.1M15.6 11.1l1.1 1.1M16.7 3.8l-1.1 1.1M9.4 11.1l-1.1 1.1"/></g></symbol>
+  <symbol id="flag-us" viewBox="0 0 24 16"><rect width="24" height="16" fill="#fff"/><g fill="#b22234"><rect width="24" height="2.28"/><rect y="4.56" width="24" height="2.28"/><rect y="9.12" width="24" height="2.28"/><rect y="13.7" width="24" height="2.28"/></g><rect width="11" height="8.6" fill="#3c3b6e"/></symbol>
 {{end}}

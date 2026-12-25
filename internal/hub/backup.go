@@ -19,7 +19,7 @@ import (
 )
 
 // Резервное копирование (SPEC §6.9). Копия делается ежедневно, после изменений состояния
-// и еженедельно вместе с историей; уходит файлом в Telegram и, если задано, по scp.
+// и еженедельно вместе с историей; ежедневная уходит файлом в Telegram, любая — по scp, если задано.
 
 const (
 	// dailyAt — время ежедневной конфигурационной копии в зоне панели.
@@ -170,7 +170,8 @@ func (h *Hub) manifest(ctx context.Context, kind backup.Kind) (backup.Manifest, 
 	return m, nil
 }
 
-// RunBackup делает копию и разносит её: локально, файлом в Telegram и, если задано, по scp.
+// RunBackup делает копию и разносит её: локально и, если задано, по scp. В Telegram файл
+// уходит только от ежедневной копии (backupTick): копий после изменений бывает по нескольку в день.
 // Итог пишется событием — молчаливо не удавшийся бэкап хуже отсутствующего.
 func (h *Hub) RunBackup(ctx context.Context, kind backup.Kind) (string, error) {
 	path, size, err := h.Backup(ctx, kind)
@@ -182,9 +183,6 @@ func (h *Hub) RunBackup(ctx context.Context, kind backup.Kind) (string, error) {
 	h.event(ctx, "backup_ok", "info", 0, 0, fmt.Sprintf("копия %s готова: %s, %s", kind, filepath.Base(path), humanize.Bytes(uint64(size))))
 	h.Store.SetSetting(ctx, "backup_"+string(kind)+"_at", strconv.FormatInt(time.Now().Unix(), 10))
 
-	if kind == backup.KindConfig {
-		h.sendBackup(ctx, path, size)
-	}
 	if target := strings.TrimSpace(h.Cfg.BackupSCPTarget); target != "" {
 		if err := h.scpBackup(ctx, path, target); err != nil {
 			h.Log.Warn("копия по scp", "target", target, "err", err)
@@ -199,10 +197,16 @@ func (h *Hub) RunBackup(ctx context.Context, kind backup.Kind) (string, error) {
 
 // sendBackup отправляет копию администратору. Файл со всеми ключами уходит зашифрованным —
 // расшифровать его может только владелец приватного ключа age.
-func (h *Hub) sendBackup(ctx context.Context, path string, size int64) {
+func (h *Hub) sendBackup(ctx context.Context, path string) {
 	if h.Bot == nil {
 		return
 	}
+	st, err := os.Stat(path)
+	if err != nil {
+		h.Log.Warn("чтение копии для отправки", "err", err)
+		return
+	}
+	size := st.Size()
 	if size > telegramLimit {
 		h.Log.Warn("копия больше лимита Telegram", "size", size)
 		h.Bot.Send(ctx, "⚠️ <b>копия "+telegram.Esc(filepath.Base(path))+" больше 50 МБ — в чат не влезет</b>")
@@ -325,9 +329,11 @@ func (h *Hub) backupTick(ctx context.Context) error {
 	if due, err := h.dueToday(ctx, "backup_daily_done", now, dailyHour, dailyMinute); err != nil {
 		return err
 	} else if due {
-		if _, err := h.RunBackup(ctx, backup.KindConfig); err != nil {
+		path, err := h.RunBackup(ctx, backup.KindConfig)
+		if err != nil {
 			return err
 		}
+		h.sendBackup(ctx, path)
 		return h.Store.SetSetting(ctx, "backup_daily_done", now.Format("2006-01-02"))
 	}
 	if now.Weekday() == time.Sunday {

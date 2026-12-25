@@ -2,17 +2,18 @@
    (ТЗ §7.1, FR-5.5), поэтому ни внешних файлов, ни загрузки шрифтов — только системный стек.
    Токены и формы те же, что в админке (design.md, «Люди вперёд»), но шрифты системные. */
 :root {
-  --paper: oklch(98% 0.005 78); --paper-2: oklch(97% 0.005 78); --paper-3: oklch(95% 0.007 81);
-  --card: oklch(100% 0 90);
-  --rule: oklch(93% 0.010 73); --rule-2: oklch(88% 0.013 71);
-  --muted: oklch(55% 0.013 63); --ink: oklch(24% 0.007 67);
-  --accent: oklch(49% 0.195 279); --accent-soft: oklch(95% 0.020 292); --accent-ink: oklch(100% 0 90);
-  --ok: oklch(58% 0.120 156); --ok-soft: oklch(96% 0.007 160);
-  --warn: oklch(62% 0.125 70); --warn-soft: oklch(96% 0.025 81);
-  --crit: oklch(55% 0.167 31); --crit-soft: oklch(95% 0.016 22);
+  --paper: #f8f8f6; --paper-2: #fafaf8; --paper-3: #f0efeb;
+  --card: #fff;
+  --rule: #e4e3de; --rule-2: #cfcdc6;
+  --ink: #1f1e1d; --muted: #6b6a65; --muted-2: #6b6a65;
+  --accent: #1f1e1d; --accent-soft: #faf1ec; --accent-ink: #fff;
+  --highlight: #d97757;
+  --ok: #357348; --ok-soft: #edf6ed;
+  --warn: #8a5f12; --warn-soft: #fcf6e8; --warn-rule: #ecdab5;
+  --crit: #b3261e; --crit-soft: #fff0ed;
   --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, Menlo, Consolas, monospace;
-  --radius: 12px; --radius-card: 16px; --radius-pill: 999px;
+  --radius: 8px; --radius-card: 12px; --radius-pill: 999px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -20,7 +21,7 @@
     --card: oklch(21% 0.007 67);
     --rule: oklch(28% 0.008 67); --rule-2: oklch(36% 0.010 67);
     --muted: oklch(72% 0.012 70); --ink: oklch(94% 0.006 78);
-    --accent: oklch(76% 0.140 285); --accent-soft: oklch(28% 0.050 285); --accent-ink: oklch(17% 0.006 67);
+    --accent: #f4f2ed; --accent-soft: #402d26; --accent-ink: oklch(17% 0.006 67);
     --ok: oklch(75% 0.120 156); --ok-soft: oklch(26% 0.035 156);
     --warn: oklch(80% 0.120 75); --warn-soft: oklch(27% 0.045 75);
     --crit: oklch(72% 0.150 28); --crit-soft: oklch(27% 0.050 28);
@@ -116,3 +117,15 @@ details.help p, details.help li { font-size: 0.88rem; color: var(--muted); }
 .grid2 span:nth-child(even) { text-align: right; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.connect { border-top: 3px solid var(--highlight); }
+.connect p { margin: 0; }
+.card .row { justify-content: space-between; }
+.btn--primary:hover { background: var(--accent); opacity: .92; }
+.new-profile summary { list-style: none; }
+.new-profile summary::-webkit-details-marker { display:none; }
+.new-profile[open] summary { margin-bottom: 1rem; }
+.card details > :not(summary) { margin-block: .8rem; }
+summary { cursor: pointer; font-size: .875rem; }
+summary:not(.btn) { padding: .5rem 0; }
+h1, h2, .row, .grid2 { overflow-wrap: anywhere; }

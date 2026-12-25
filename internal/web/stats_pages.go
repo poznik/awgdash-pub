@@ -148,6 +148,7 @@ type serverData struct {
 	Servers  []serverTab // переключатель серверов парка
 	Flag     string
 	Ifaces   []ifaceCard
+	Archived []store.Interface
 	Remote   bool // узел на другой машине: у него нет базы панели
 	Metric   store.HostMetric
 	CPU      Chart
@@ -218,17 +219,19 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request, sc sessionCt
 		d.Metric = metrics[len(metrics)-1]
 	}
 	// Метрики укладываются в те же графики, что и трафик: одна и та же разметка на все ряды.
+	// Основной ряд — Tx (сплошная линия), второй — Rx (пунктир); имена рядам даёт named.
 	cpu := make([]store.Point, 0, len(metrics))
 	mem := make([]store.Point, 0, len(metrics))
 	net := make([]store.Point, 0, len(metrics))
 	for _, m := range metrics {
-		cpu = append(cpu, store.Point{TS: m.TS.Unix(), Rx: uint64(m.CPU * 100)})
-		mem = append(mem, store.Point{TS: m.TS.Unix(), Rx: m.MemUsed, Tx: m.SwapUsed})
+		cpu = append(cpu, store.Point{TS: m.TS.Unix(), Tx: uint64(m.CPU * 100)})
+		mem = append(mem, store.Point{TS: m.TS.Unix(), Tx: m.MemUsed, Rx: m.SwapUsed})
 		net = append(net, store.Point{TS: m.TS.Unix(), Rx: m.NetRxBps, Tx: m.NetTxBps})
 	}
-	d.CPU = s.buildChart(cpu, time.Minute, 480, 90, unitPercent, 100)
-	d.Mem = s.buildChart(mem, time.Minute, 480, 90, unitBytes, 1)
-	d.Net = s.buildChart(net, time.Minute, 480, 90, unitBps, 1)
+	d.CPU = s.buildChart(cpu, time.Minute, 480, 90, unitPercent, 100).named("процессор", "")
+	d.Mem = s.buildChart(mem, time.Minute, 480, 90, unitSize, 1).named("память", "своп")
+	// Сеть машины — глазами сервера, как и строка «Сейчас» рядом: отдано (tx) и принято (rx).
+	d.Net = s.buildChart(net, time.Minute, 480, 90, unitBps, 1).named("отдано", "принято")
 	if d.Metric.DiskTotal > 0 {
 		d.DiskPct = int(float64(d.Metric.DiskUsed) / float64(d.Metric.DiskTotal) * 100)
 	}
@@ -247,11 +250,15 @@ func (s *Server) serverPage(w http.ResponseWriter, r *http.Request, sc sessionCt
 	if ifaces, err := s.Hub.Store.Interfaces(ctx, d.Server.ID); err == nil {
 		var all []int64
 		for _, i := range ifaces {
+			if i.Archived() {
+				d.Archived = append(d.Archived, i)
+				continue
+			}
 			ids, err := s.Hub.Store.InterfacePeerIDs(ctx, i.ID)
 			if err == nil {
 				all = append(all, ids...)
 			}
-			card, _ := s.ifaceCard(ctx, i)
+			card, _ := s.ifaceCard(ctx, i, d.Notify)
 			d.Ifaces = append(d.Ifaces, card)
 			d.Peers += card.Peers
 			d.Online += card.Online

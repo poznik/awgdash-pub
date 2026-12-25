@@ -49,18 +49,23 @@ func (s *Server) userUpdate(w http.ResponseWriter, r *http.Request, sc sessionCt
 		s.back(w, r, "/users", err)
 		return
 	}
-	u.Name = strings.TrimSpace(r.PostFormValue("name"))
-	u.Note = strings.TrimSpace(r.PostFormValue("note"))
-	u.SelfService = r.PostFormValue("self_service") != ""
-	u.MaxDevices = formInt(r, "max_devices", u.MaxDevices)
-	// Список разрешённых серверов приходит чекбоксами; форма без них (один интерфейс в парке)
-	// оставляет прежнее значение, а не обнуляет его.
-	if _, ok := r.PostForm["allowed_iface_present"]; ok {
-		u.AllowedInterfaces = formIDs(r, "allowed_iface")
+	section := r.PostFormValue("section")
+	if section != "access" {
+		u.Name = strings.TrimSpace(r.PostFormValue("name"))
+		u.Note = strings.TrimSpace(r.PostFormValue("note"))
 	}
-	u.ExpiresAt = formDate(r, "expires_at")
-	if v := formInt64(r, "interface_id"); v != 0 {
-		u.DefaultInterfaceID = v
+	if section != "identity" {
+		u.SelfService = r.PostFormValue("self_service") != ""
+		u.MaxDevices = formInt(r, "max_devices", u.MaxDevices)
+		// Список разрешённых серверов приходит чекбоксами; форма без них (один интерфейс в парке)
+		// оставляет прежнее значение, а не обнуляет его.
+		if _, ok := r.PostForm["allowed_iface_present"]; ok {
+			u.AllowedInterfaces = formIDs(r, "allowed_iface")
+		}
+		u.ExpiresAt = formDate(r, "expires_at")
+		if v := formInt64(r, "interface_id"); v != 0 {
+			u.DefaultInterfaceID = v
+		}
 	}
 	if err := s.Hub.UpdateUser(ctx, u, store.ActorAdmin, s.clientIP(r)); err != nil {
 		s.back(w, r, "/users/"+itoa(id), err)
@@ -436,6 +441,27 @@ func (s *Server) interfaceDefaults(w http.ResponseWriter, r *http.Request, sc se
 	s.done(w, r, ifacePath(iface), "умолчания сохранены — их получат конфиги следующей выдачи")
 }
 
+func (s *Server) interfaceArchive(archive bool) http.HandlerFunc {
+	return s.guard(func(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		iface, err := s.interfaceRef(ctx, r.PathValue("name"))
+		if err != nil {
+			s.back(w, r, "/interfaces", err)
+			return
+		}
+		if err := s.Hub.SetInterfaceArchived(ctx, iface.ID, archive, store.ActorAdmin, s.clientIP(r)); err != nil {
+			s.back(w, r, ifacePath(iface), err)
+			return
+		}
+		msg := " возвращён из архива"
+		if archive {
+			msg = " в архиве. История сохранена"
+		}
+		s.done(w, r, ifacePath(iface), iface.Name+msg)
+	})
+}
+
 // interfaceForget убирает из панели интерфейс, которого больше нет на сервере (FR-1.9). Живой
 // интерфейс так не убрать: хаб отказывает, пока обход его находит.
 func (s *Server) interfaceForget(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
@@ -678,10 +704,18 @@ func (s *Server) serverDelete(w http.ResponseWriter, r *http.Request, sc session
 // done и back возвращают на страницу с сообщением: после POST всегда редирект, чтобы обновление
 // страницы не повторяло действие.
 func (s *Server) done(w http.ResponseWriter, r *http.Request, path, msg string) {
+	if r.Header.Get("X-Awgdash-View") == "panel" {
+		panelJSON(w, map[string]string{"path": path, "message": msg})
+		return
+	}
 	http.Redirect(w, r, path+sep(path)+"ok="+url.QueryEscape(msg), http.StatusSeeOther)
 }
 
 func (s *Server) back(w http.ResponseWriter, r *http.Request, path string, err error) {
+	if r.Header.Get("X-Awgdash-View") == "panel" {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
 	http.Redirect(w, r, path+sep(path)+"err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
 }
 

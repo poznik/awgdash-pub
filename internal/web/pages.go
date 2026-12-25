@@ -16,6 +16,7 @@ import (
 	"github.com/poznik/awgdash-pub/internal/node"
 	"github.com/poznik/awgdash-pub/internal/qr"
 	"github.com/poznik/awgdash-pub/internal/store"
+	"github.com/poznik/awgdash-pub/internal/telegram"
 )
 
 // ---------- дашборд ----------
@@ -44,6 +45,7 @@ type dashboardData struct {
 // serverCard — сервер парка на обзоре: состояние связи, его интерфейсы и метрики машины
 // (SPEC FR-7.4). Панель показывает парк, а не только ту машину, на которой работает.
 type serverCard struct {
+	Speed store.Speed
 	store.Server
 	Flag       string
 	Interfaces []ifaceCard
@@ -64,6 +66,7 @@ type serverCard struct {
 }
 
 type ifaceCard struct {
+	Dry bool
 	store.Interface
 	Peers      int
 	Online     int
@@ -76,6 +79,8 @@ type ifaceCard struct {
 // пропавшие с сервера.
 func ifaceRank(mode, status string) int {
 	switch {
+	case status == store.StatusArchived:
+		return 3
 	case status == store.StatusGone:
 		return 2
 	case mode != hub.ModeOwn:
@@ -96,7 +101,7 @@ func sortIfaceCards(list []ifaceCard) {
 // ifaceCard считает интерфейс по базе — единственный источник для обзора и страницы сервера.
 // Раньше страница сервера брала числа из живого статуса сэмплера, и соседние экраны показывали
 // разное количество пиров.
-func (s *Server) ifaceCard(ctx context.Context, i store.Interface) (ifaceCard, []store.PeerRow) {
+func (s *Server) ifaceCard(ctx context.Context, i store.Interface, cfg store.NotifyConfig) (ifaceCard, []store.PeerRow) {
 	card := ifaceCard{Interface: i}
 	peers, _ := s.Hub.Store.Peers(ctx, i.ID, false)
 	now := time.Now()
@@ -110,6 +115,9 @@ func (s *Server) ifaceCard(ctx context.Context, i store.Interface) (ifaceCard, [
 		}
 		card.Rx24 += p.Rx24
 		card.Tx24 += p.Tx24
+	}
+	if i.UnitActive && i.Status != store.StatusGone {
+		_, _, card.Dry = hub.HandshakeDrought(peers, cfg.DroughtMin, now)
 	}
 	card.Devices, _, _ = s.Hub.Store.CountDevices(ctx, i.ID)
 	return card, peers
@@ -130,12 +138,23 @@ func (s *Server) dashboardData(ctx context.Context, r *http.Request, sc sessionC
 	servers, _ := s.Hub.Store.Servers(ctx)
 	ifaces, _ := s.Hub.Store.Interfaces(ctx, 0)
 
+	notify, _ := s.Hub.Store.Notify(ctx)
+	retired := map[int64]bool{}
+	for _, srv := range servers {
+		retired[srv.ID] = srv.Retired()
+	}
 	byServer := map[int64][]ifaceCard{}
 	peersByIface := map[int64][]store.PeerRow{}
 	for _, i := range ifaces {
-		card, peers := s.ifaceCard(ctx, i)
-		peersByIface[i.ID] = peers
+		if i.Archived() {
+			continue
+		}
+		card, peers := s.ifaceCard(ctx, i, notify)
 		byServer[i.ServerID] = append(byServer[i.ServerID], card)
+		if retired[i.ServerID] {
+			continue
+		}
+		peersByIface[i.ID] = peers
 		d.Interfaces = append(d.Interfaces, card)
 		d.Devices += card.Devices
 		d.DevicesOn += card.Online
@@ -177,17 +196,22 @@ func (s *Server) dashboardData(ctx context.Context, r *http.Request, sc sessionC
 	}
 
 	d.Users, d.UsersOn, _ = s.Hub.Store.CountUsers(ctx)
-	notify, _ := s.Hub.Store.Notify(ctx)
 	for i := range d.Servers {
 		s.fillCard(&d.Servers[i], notify)
 	}
-	d.Top, d.TopRest = s.parkTop(ctx, peersByIface)
+	d.Top, d.TopRest = s.parkTop(ctx, peersByIface, d.Servers)
 	if !full {
 		return d
 	}
 	d.Tasks = s.parkTasks(ctx, &d, notify)
 	d.Verdict = parkVerdict(&d)
-	d.Chart = s.buildChart(s.parkSeries(ctx, d.Interfaces), time.Hour, 900, 130, unitBytes, 1)
+	// Идущий час неполный. Показываем 24 завершённых часа без ложного провала справа.
+	points := s.parkSeries(ctx, d.Interfaces)
+	hour := time.Now().Truncate(time.Hour).Unix()
+	for len(points) > 0 && points[len(points)-1].TS >= hour {
+		points = points[:len(points)-1]
+	}
+	d.Chart = s.buildChart(points, time.Hour, 900, 130, unitBytes, 1)
 	d.Events, _ = s.Hub.Store.Events(ctx, 6)
 	return d
 }
@@ -225,18 +249,19 @@ type usersData struct {
 	OrphanPeers []store.OrphanPeer
 	// Owners — кому можно передать устройства выбранного человека (FR-2.7); считается
 	// только на карточке, в списке этот выбор не нужен.
-	Owners    []store.UserOption
-	Filter    store.UserFilter
-	Users     []store.User
-	Rows      []userRow
-	Total     int
-	Page      int
-	Pages     int
-	Selected  *userDetail
-	Link      string
-	Range     chartRange
-	Ranges    []chartRange
-	RangeBase string
+	Owners             []store.UserOption
+	Filter             store.UserFilter
+	Users              []store.User
+	Rows               []userRow
+	Total              int
+	Page               int
+	Pages              int
+	Selected           *userDetail
+	Link               string
+	Traffic            trafficView
+	Tab                string
+	Directory          deviceDirectory
+	PrevPage, NextPage string
 }
 
 // ifaceChoice — строка выбора интерфейса: имя сервера рядом с именем интерфейса, иначе
@@ -271,7 +296,6 @@ type userDetail struct {
 	Endpoints []store.Endpoint
 	Audit     []store.AuditEntry
 	Totals    store.Totals
-	Chart     Chart
 	// Say — состояние человека словами; Views — его устройства с выводом по каждому (PLAN-UI §1.4);
 	// Groups — те же устройства, разложенные по серверам парка.
 	Say    string
@@ -340,8 +364,47 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
 
 	d := usersData{Base: s.base(r, &sc, "Пользователи"), Filter: f, Page: page}
 	d.Section = "users"
+	if r.Header.Get("X-User-Traffic") == "1" {
+		s.trafficFragment(ctx, w, r, d.Now)
+		return
+	}
 	d.Ifaces = s.ifaceChoices(ctx, nil)
 	d.DefaultHints = firstHints(d.Ifaces)
+	if id := atoi64(r.PathValue("id")); id > 0 {
+		det, err := s.userDetail(ctx, id)
+		if err == nil {
+			d.Selected = det
+			q := r.URL.Query()
+			d.Tab = q.Get("tab")
+			if q.Has("range") || q.Has("group") || q.Has("dir") || q.Has("device") {
+				d.Tab = "traffic"
+			}
+			switch d.Tab {
+			case "traffic":
+				d.CSS = append(d.CSS, s.asset("traffic.css"))
+				d.JS = append(d.JS, s.asset("traffic.js"))
+				d.Traffic, err = s.userTraffic(ctx, det.ID, det.Devices, q, d.Now)
+				if err != nil {
+					d.FlashErr = "Не удалось загрузить историю трафика. Обновите страницу."
+				}
+			case "access", "history":
+			default:
+				d.Tab = "devices"
+				d.Directory = directoryFrom(q)
+				det.Groups = groupByServer(d.Directory.selectViews(det.Views))
+			}
+			d.AllIfaces = s.allIfaceChoices(ctx, nil)
+			d.Title = det.Name
+			if det.Token != "" {
+				d.Link = s.portalLink(det.Token)
+			}
+			if det.DeletedAt.IsZero() {
+				d.Owners, _ = s.Hub.Store.UserOptions(ctx)
+			}
+			s.render(w, "users.html", d)
+			return
+		}
+	}
 	if orphans, err := s.Hub.Store.OrphanPeers(ctx); err == nil {
 		d.Orphans = len(orphans)
 	}
@@ -353,24 +416,8 @@ func (s *Server) users(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
 	}
 	d.Pages = (d.Total + usersPerPage - 1) / usersPerPage
 
+	d.PrevPage, d.NextPage = listPages(r, d.Page, d.Pages)
 	d.Rows = s.userRows(ctx, d.Users)
-	d.Range, d.Ranges = rangeOf(r.URL.Query().Get("range")), chartRanges
-	if id := atoi64(r.PathValue("id")); id > 0 {
-		d.RangeBase = "/users/" + itoa(id)
-		det, err := s.userDetail(ctx, id, r.URL.Query().Get("range"))
-		if err == nil {
-			d.Selected = det
-			// Настройки доступа живут в карточке: весь парк считается только для неё.
-			d.AllIfaces = s.allIfaceChoices(ctx, nil)
-			d.Title = det.Name
-			if det.Token != "" {
-				d.Link = s.portalLink(det.Token)
-			}
-			if det.DeletedAt.IsZero() {
-				d.Owners, _ = s.Hub.Store.UserOptions(ctx)
-			}
-		}
-	}
 	s.render(w, "users.html", d)
 }
 
@@ -411,6 +458,8 @@ func (s *Server) userRows(ctx context.Context, users []store.User) []userRow {
 		for _, dev := range byUser[u.ID] {
 			chip := deviceChip{Name: dev.Name}
 			switch {
+			case dev.InterfaceArchived:
+				chip.Title = "интерфейс в архиве"
 			case retired[dev.InterfaceID]:
 				chip.Level, chip.Title = "crit", "сервер выведен — не работает"
 			case dev.Status != "active":
@@ -434,6 +483,9 @@ func userFilterFrom(r *http.Request) store.UserFilter {
 	q := r.URL.Query()
 	f := store.UserFilter{
 		Query:       strings.TrimSpace(q.Get("q")),
+		Order:       q.Get("order"),
+		Inactive:    q.Get("inactive") == "1",
+		Expiring:    q.Get("expiring") == "1",
 		Status:      q.Get("status"),
 		SelfService: q.Get("self") == "1",
 		Online:      q.Get("online") == "1",
@@ -446,7 +498,7 @@ func userFilterFrom(r *http.Request) store.UserFilter {
 	return f
 }
 
-func (s *Server) userDetail(ctx context.Context, id int64, rangeKey string) (*userDetail, error) {
+func (s *Server) userDetail(ctx context.Context, id int64) (*userDetail, error) {
 	u, err := s.Hub.Store.UserByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -468,36 +520,15 @@ func (s *Server) userDetail(ctx context.Context, id int64, rangeKey string) (*us
 	}
 	det.Audit, _ = s.Hub.Store.Audit(ctx, store.AuditFilter{TargetType: "user", TargetID: id, Limit: 10})
 
-	ids := make([]int64, 0, len(det.Devices))
-	for _, d := range det.Devices {
-		ids = append(ids, d.ID)
-	}
-	growth := map[int64]uint64{}
-	lastSeen := map[int64]time.Time{}
-	if peers, err := s.Hub.Store.PeerIDsOf(ctx, ids); err == nil {
-		det.Totals, _ = s.Hub.Store.PeerTotals(ctx, peers)
-		rng := rangeOf(rangeKey)
-		bucket := chartBucket(rng, len(peers))
-		if points, err := s.Hub.Store.PeerSeries(ctx, peers, s.Hub.ServerID, rng.Since, bucket); err == nil {
-			det.Chart = s.buildChart(points, bucket, 480, 110, unitBytes, 1)
-		}
-		// Прирост счётчиков нужен, чтобы отличить «застряло» от обычного офлайна, а последний
-		// трафик — чтобы назвать день, когда устройство замолчало (рукопожатие сбрасывается
-		// вместе с интерфейсом).
-		g, gErr := s.Hub.Store.PeerGrowth(ctx, peers, 5*time.Minute)
-		last, lErr := s.Hub.Store.LastTrafficAt(ctx, peers)
-		if gErr == nil || lErr == nil {
-			byPeer, _ := s.Hub.Store.DevicesByPeerIDs(ctx, peers)
-			for _, d := range byPeer {
-				growth[d.ID] = g[d.PeerID]
-				if at, ok := last[d.PeerID]; ok {
-					lastSeen[d.ID] = at
-				}
-			}
+	var peers []int64
+	for _, dev := range det.Devices {
+		if dev.PeerID != 0 {
+			peers = append(peers, dev.PeerID)
 		}
 	}
+	det.Totals, _ = s.Hub.Store.PeerTotals(ctx, peers)
 	det.Say = s.userSay(u)
-	det.Views = s.deviceViews(ctx, det.Devices, growth, lastSeen)
+	det.Views = s.listDeviceViews(ctx, det.Devices)
 	det.Groups = groupByServer(det.Views)
 	return det, nil
 }
@@ -505,6 +536,7 @@ func (s *Server) userDetail(ctx context.Context, id int64, rangeKey string) (*us
 // deviceViews добирает к устройствам вывод словами и то, где они живут.
 func (s *Server) deviceViews(ctx context.Context, devices []store.Device, growth map[int64]uint64, lastSeen map[int64]time.Time) []deviceView {
 	ifaces := map[int64]store.Interface{}
+	servers := map[int64]store.Server{}
 	out := make([]deviceView, 0, len(devices))
 	for _, d := range devices {
 		iface, ok := ifaces[d.InterfaceID]
@@ -513,7 +545,12 @@ func (s *Server) deviceViews(ctx context.Context, devices []store.Device, growth
 			ifaces[d.InterfaceID] = iface
 		}
 		v := deviceView{Device: d, Iface: iface.Name}
-		if srv, err := s.Hub.Store.ServerByID(ctx, iface.ServerID); err == nil {
+		srv, found := servers[iface.ServerID]
+		if !found {
+			srv, _ = s.Hub.Store.ServerByID(ctx, iface.ServerID)
+			servers[iface.ServerID] = srv
+		}
+		if srv.ID != 0 {
 			v.Server, v.Slug, v.Flag, v.Country = srv.Title, srv.Slug, srv.Flag(), srv.CountryOrGuess()
 			v.Device.ServerRetired = srv.Retired()
 		}
@@ -641,9 +678,10 @@ type interfacesData struct {
 	PlanErr  string
 	PlanKeys map[string]string // ключ пира → человеческое имя, чтобы список читался
 	// Сервер интерфейса: интерфейс живёт внутри машины, туда же ведёт кнопка «назад».
-	ServerSlug  string
-	ServerTitle string
-	IfaceSay    string
+	ServerSlug    string
+	ServerTitle   string
+	ServerCountry string // флаг рисуется спрайтом: эмодзи-флаг Windows показывает буквами «DE»
+	IfaceSay      string
 }
 
 // peersPerPage — сколько пиров показывается за раз. На парке из 600 устройств полный список
@@ -703,7 +741,9 @@ func (s *Server) interfaces(w http.ResponseWriter, r *http.Request, sc sessionCt
 	if det, err := s.interfaceDetail(ctx, ref); err == nil {
 		d.Selected = det
 		d.Title = det.Name
-		s.fillNow(ctx, det)
+		if !det.Archived() {
+			s.fillNow(ctx, det)
+		}
 		if peers, err := s.Hub.Store.InterfacePeerIDs(ctx, det.ID); err == nil {
 			det.Totals, _ = s.Hub.Store.PeerTotals(ctx, peers)
 			bucket := chartBucket(d.Range, len(peers))
@@ -712,18 +752,18 @@ func (s *Server) interfaces(w http.ResponseWriter, r *http.Request, sc sessionCt
 			}
 		}
 		if srv, err := s.Hub.Store.ServerByID(ctx, det.ServerID); err == nil {
-			d.ServerSlug, d.ServerTitle = srv.Slug, srv.Flag()+" "+srv.Title
+			d.ServerSlug, d.ServerTitle, d.ServerCountry = srv.Slug, srv.Title, srv.CountryOrGuess()
 		}
 		d.IfaceSay = s.ifaceSay(det)
 		if det.Status == store.StatusGone {
 			d.Gone, _ = s.Hub.Store.InterfaceBelongings(ctx, det.ID)
 		}
 		pagePeers(det, atoi64(r.URL.Query().Get("peers")))
-		if det.Unassigned > 0 {
+		if !det.Archived() && det.Unassigned > 0 {
 			d.Users, _, _ = s.Hub.Store.Users(ctx, store.UserFilter{Limit: 200})
 		}
 		// Предпросмотр сверки: смотреть, что изменится, нужно до нажатия, а не после.
-		if r.URL.Query().Get("plan") == "1" {
+		if !det.Archived() && r.URL.Query().Get("plan") == "1" {
 			plan, err := s.Hub.PlanReconcile(ctx, det.ID)
 			if err != nil {
 				d.PlanErr = err.Error()
@@ -796,7 +836,9 @@ func (s *Server) interfaceDetail(ctx context.Context, ref string) (*interfaceDet
 				det.Unassigned++
 			}
 			row.State, row.Class = hub.PeerStateFull(p.LastHandshake, growth[p.ID], now)
-			if row.State == "онлайн" {
+			if i.Archived() {
+				row.State, row.Class = "в архиве", "muted"
+			} else if row.State == "онлайн" {
 				det.Online++
 			}
 			det.Rx24 += p.Rx24
@@ -805,6 +847,9 @@ func (s *Server) interfaceDetail(ctx context.Context, ref string) (*interfaceDet
 		}
 		sort.Slice(det.Peers, func(a, b int) bool { return det.Peers[a].LastHandshake.After(det.Peers[b].LastHandshake) })
 		det.PeerTotal = len(det.Peers)
+		if i.Archived() {
+			return det, nil
+		}
 		if rd, err := s.Hub.ModeReadiness(ctx, i.ID, false); err == nil {
 			det.Readiness = rd
 		}
@@ -856,18 +901,21 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
 
 type settingsData struct {
 	Base
-	Me       adminView
-	Sessions []store.Session
-	Current  string
-	Config   settingsConfig
-	TOTPQR   string // QR секрета второго фактора, пока он не подтверждён
-	TOTPKey  string // тот же секрет строкой — если камера не сработала
-	Passkeys []store.Passkey
-	Backups  []hub.BackupFile
-	Backup   backupView
-	Notify   store.NotifyConfig
-	BotOn    bool         // токен задан — оповещатель работает
-	Kinds    []notifyKind // виды событий, которые разрешено выключить
+	Me            adminView
+	Sessions      []store.Session
+	Current       string
+	Config        settingsConfig
+	TOTPQR        string // QR секрета второго фактора, пока он не подтверждён
+	TOTPKey       string // тот же секрет строкой — если камера не сработала
+	Passkeys      []store.Passkey
+	Backups       []hub.BackupFile
+	Backup        backupView
+	Notify        store.NotifyConfig
+	BotOn         bool
+	BotState      telegram.Health
+	PendingCount  int
+	OldestPending time.Time
+	Kinds         []notifyKind // виды событий, которые разрешено выключить
 }
 
 // backupView — состояние резервного копирования для страницы настроек (SPEC §6.9).
@@ -899,6 +947,9 @@ var notifyKinds = []struct{ kind, title string }{
 	{"user_created", "пользователь создан"},
 	{"user_deleted", "пользователь удалён"},
 	{"traffic_spike", "всплеск трафика"},
+	{"speed_set", "установка или изменение ограничения скорости"},
+	{"speed_removed", "снятие ограничения скорости"},
+	{"sample_gap", "пропуск измерений"},
 	{"counters_reset", "сброс счётчиков"},
 	{"panel_started", "панель запущена"},
 	{"purge", "корзина очищена"},
@@ -941,6 +992,12 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, sc sessionCtx)
 		d.Config = settingsConfig{AdminHost: c.AdminHost, PortalHost: c.PortalHost, TZ: c.TZ,
 			DataDir: c.DataDir, DBPath: c.DBPath, Sample: c.SampleEvery, Foreign: c.ForeignManagers}
 		d.BotOn = c.TelegramToken != ""
+	}
+	if bot := s.Hub.Bot; bot != nil {
+		d.BotState = bot.Health()
+		d.PendingCount, d.OldestPending, _ = s.Hub.Store.PendingSummary(ctx)
+	} else if d.BotOn {
+		d.BotState.Label = "не запущен"
 	}
 	d.Passkeys, _ = s.Hub.Store.Passkeys(ctx, sc.Admin.ID)
 	d.Backups, _ = s.Hub.Backups()
@@ -1050,7 +1107,7 @@ func (s *Server) liveUsers(w http.ResponseWriter, r *http.Request, sc sessionCtx
 func (s *Server) liveUser(w http.ResponseWriter, r *http.Request, sc sessionCtx) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	det, err := s.userDetail(ctx, atoi64(r.PathValue("id")), r.URL.Query().Get("range"))
+	det, err := s.userDetail(ctx, atoi64(r.PathValue("id")))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1075,7 +1132,7 @@ func (s *Server) liveInterface(w http.ResponseWriter, r *http.Request, sc sessio
 	}
 	pagePeers(det, atoi64(r.URL.Query().Get("peers")))
 	d.Selected = det
-	if det.Unassigned > 0 {
+	if !det.Archived() && det.Unassigned > 0 {
 		d.Users, _, _ = s.Hub.Store.Users(ctx, store.UserFilter{Limit: 200})
 	}
 	s.renderPartial(w, "live-interface", d)
@@ -1117,7 +1174,12 @@ func (s *Server) orphans(w http.ResponseWriter, r *http.Request, sc sessionCtx) 
 	}
 	d.OrphanPeers, d.Orphans = list, len(list)
 	if len(list) > 0 {
-		d.Users, _, _ = s.Hub.Store.Users(ctx, store.UserFilter{Limit: 500})
+		d.Owners, _ = s.Hub.Store.UserOptions(ctx)
+	}
+	w.Header().Add("Vary", "Accept")
+	if wantsPanel(r) {
+		s.panelFrame(w, r, sc, d.Title, d)
+		return
 	}
 	s.render(w, "orphans.html", d)
 }

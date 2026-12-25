@@ -86,8 +86,14 @@ func ParseDump(out string) (*InterfaceDump, []PeerDump, error) {
 		if ts, err := strconv.ParseInt(p[4], 10, 64); err == nil && ts > 0 {
 			pd.LatestHandshake = time.Unix(ts, 0)
 		}
-		pd.Rx, _ = strconv.ParseUint(p[5], 10, 64)
-		pd.Tx, _ = strconv.ParseUint(p[6], 10, 64)
+		// Ошибка разбора не означает сброс. Подмена нулём повторно начислила бы
+		// весь накопленный счётчик при следующем корректном опросе.
+		rx, rxErr := strconv.ParseUint(p[5], 10, 64)
+		tx, txErr := strconv.ParseUint(p[6], 10, 64)
+		if rxErr != nil || txErr != nil {
+			return nil, nil, fmt.Errorf("строка пира %d: некорректный счётчик RX или TX", n+1)
+		}
+		pd.Rx, pd.Tx = rx, tx
 		if p[7] != "off" {
 			pd.Keepalive, _ = strconv.Atoi(p[7])
 		}

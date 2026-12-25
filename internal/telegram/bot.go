@@ -2,12 +2,11 @@ package telegram
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/poznik/awgdash-pub/internal/store"
@@ -45,7 +44,10 @@ type Bot struct {
 	Admins []int64
 
 	// now подменяется в тестах: тихие часы и окна антифлуда завязаны на время.
-	now func() time.Time
+	now      func() time.Time
+	start    sync.Once
+	dispatch sync.Mutex
+	status   botStatus
 
 	lastSent   map[string]time.Time // ключ состояния → когда о нём говорили
 	strangers  map[int64]time.Time  // чужие чаты → когда последний раз записали в журнал
@@ -59,30 +61,6 @@ func New(client *Client, st *store.Store, log *slog.Logger, rep Reporter, tz *ti
 	}
 	return &Bot{Client: client, Store: st, Log: log, Report: rep, TZ: tz, Admins: admins,
 		now: time.Now, lastSent: map[string]time.Time{}, strangers: map[int64]time.Time{}}
-}
-
-// Run поднимает оба цикла до отмены контекста: приём команд и рассылку событий.
-func (b *Bot) Run(ctx context.Context) {
-	me, err := b.Client.GetMe(ctx)
-	if err != nil {
-		b.Log.Error("telegram: бот не отвечает", "err", err)
-		return
-	}
-	b.Log.Info("telegram: бот на связи", "bot", me.Username, "админов", len(b.Admins))
-	// Вебхук и long polling взаимоисключающи: если вебхук остался от прошлого владельца токена,
-	// getUpdates будет отвечать 409, и бот промолчит навсегда.
-	if err := b.Client.DeleteWebhook(ctx); err != nil {
-		b.Log.Warn("telegram: снятие вебхука", "err", err)
-	}
-	// Первый запуск: старую очередь не вываливаем в чат — только то, что произошло только что.
-	if n, err := b.Store.SkipEventsBefore(ctx, b.now().Add(-DigestWindow)); err != nil {
-		b.Log.Warn("telegram: очистка очереди", "err", err)
-	} else if n > 0 {
-		b.Log.Info("telegram: прошлые события пропущены", "n", n)
-	}
-	b.restoreOffset(ctx)
-	go b.pollLoop(ctx)
-	go b.notifyLoop(ctx)
 }
 
 // Send отправляет текст всем администраторам (используется бэкапом и разовыми сообщениями).
@@ -117,88 +95,17 @@ func (b *Bot) notifyLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := b.Flush(ctx); err != nil {
-				b.Log.Warn("telegram: рассылка", "err", err)
-			}
+			b.flushOnce(ctx)
 		}
 	}
 }
 
-// Flush разбирает очередь событий: выключенные виды и повторы гасит, остальное схлопывает
-// по видам и отправляет. Экспортирован ради тестов и разовой отправки после действия.
-func (b *Bot) Flush(ctx context.Context) error {
-	cfg, err := b.Store.Notify(ctx)
-	if err != nil {
-		return err
-	}
-	events, err := b.Store.PendingEvents(ctx, 200)
-	if err != nil {
-		return err
-	}
-	if len(events) == 0 {
-		return nil
-	}
-	now := b.now()
-	quiet := cfg.Quiet(now.In(b.TZ))
-
-	var skip []int64                     // помечаем отправленными, ничего не посылая
-	groups := map[string][]store.Event{} // вид → события к отправке
-	var order []string
-	for _, e := range events {
-		crit := e.Severity == "crit"
-		switch {
-		case !cfg.Enabled, cfg.IsOff(e.Kind):
-			skip = append(skip, e.ID)
-			continue
-		case b.suppressed(e, now):
-			skip = append(skip, e.ID)
-			continue
-		case quiet && !crit:
-			continue // подождёт конца тихих часов
-		case !crit && now.Sub(e.TS) < DigestWindow:
-			continue // ждём соседей того же вида
-		}
-		if _, ok := groups[e.Kind]; !ok {
-			order = append(order, e.Kind)
-		}
-		groups[e.Kind] = append(groups[e.Kind], e)
-	}
-	if err := b.Store.MarkNotified(ctx, skip, now); err != nil {
-		return err
-	}
-	sort.Strings(order)
-	for _, kind := range order {
-		group := groups[kind]
-		text := b.format(group)
-		if err := b.Send(ctx, text); err != nil {
-			var apiErr *Error
-			// 4xx (кроме «слишком часто») не пройдёт и со второй попытки: чат удалён, бот
-			// заблокирован. Возвращать такое событие в очередь — копить её вечно.
-			if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.RetryAfter == 0 {
-				b.Log.Warn("telegram: сообщение отклонено", "kind", kind, "err", err)
-				b.Store.MarkNotified(ctx, ids(group), now)
-				continue
-			}
-			return err
-		}
-		for _, e := range group {
-			b.lastSent[stateKey(e)] = now
-		}
-		if err := b.Store.MarkNotified(ctx, ids(group), now); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// suppressed — говорили ли о том же состоянии того же объекта меньше часа назад.
-func (b *Bot) suppressed(e store.Event, now time.Time) bool {
-	last, ok := b.lastSent[stateKey(e)]
-	return ok && now.Sub(last) < RepeatWindow
-}
+// journalOnly — виды, которые пишутся в журнал, но в чат не уходят: об удачной копии
+// молчим, о неудачной (backup_failed) говорим.
+var journalOnly = map[string]bool{"backup_ok": true}
 
 func stateKey(e store.Event) string {
-	return fmt.Sprintf("%s/%d/%d/%d", e.Kind, e.InterfaceID, e.DeviceID, e.UserID)
+	return fmt.Sprintf("%s/%d/%d/%d/%d/%s", e.Kind, e.ServerID, e.InterfaceID, e.DeviceID, e.UserID, e.Severity)
 }
 
 func ids(events []store.Event) []int64 {
@@ -211,6 +118,13 @@ func ids(events []store.Event) []int64 {
 
 // format собирает сообщение по группе событий одного вида: одно — строкой, несколько — дайджестом.
 func (b *Bot) format(group []store.Event) string {
+	if speedEvent(group[0].Kind) {
+		var items []string
+		for _, e := range group {
+			items = append(items, b.speedText(e))
+		}
+		return strings.Join(items, "\n\n")
+	}
 	head := icon(group[0].Severity)
 	when := group[len(group)-1].TS.In(b.TZ).Format("02.01 15:04")
 	if len(group) == 1 {
@@ -258,6 +172,7 @@ var kindTitles = map[string]string{
 	"device_first_online": "первое подключение устройства",
 	"device_created":      "устройство создано",
 	"device_deleted":      "устройство удалено",
+	"device_orphaned":     "устройство без пира",
 	"device_keys_rotated": "ключи перевыпущены",
 	"self_service_device": "устройство создано по ссылке",
 	"self_service_rename": "устройство переименовано по ссылке",
@@ -274,6 +189,9 @@ var kindTitles = map[string]string{
 	"mem_ok":              "память в норме",
 	"load_high":           "высокая нагрузка",
 	"load_ok":             "нагрузка в норме",
+	"speed_set":           "ограничение скорости",
+	"speed_removed":       "ограничение снято",
+	"speed_error":         "ошибка ограничения скорости",
 	"traffic_spike":       "всплеск трафика",
 	"backup_ok":           "бэкап готов",
 	"backup_failed":       "бэкап не сделан",
@@ -283,6 +201,7 @@ var kindTitles = map[string]string{
 	"verify_failed":       "обфускация разошлась",
 	"verify_ok":           "обфускация совпала",
 	"counters_reset":      "счётчики сброшены",
+	"sample_gap":          "пропуск измерений",
 	"interface_mode":      "режим интерфейса изменён",
 	"tg_stranger":         "посторонний в боте",
 	"purge":               "корзина очищена",
@@ -291,28 +210,26 @@ var kindTitles = map[string]string{
 // ---------- команды ----------
 
 func (b *Bot) pollLoop(ctx context.Context) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
+	// Снятие вебхука блокирует только получение команд.
+	if !b.connect(ctx, "poll", b.Client.DeleteWebhook) {
+		return
+	}
+	failures := 0
+	for ctx.Err() == nil {
 		ups, err := b.Client.GetUpdates(ctx, b.lastUpdate+1, pollTimeout)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			var apiErr *Error
-			wait := 5 * time.Second
-			if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-				wait = apiErr.RetryAfter
-			}
-			b.Log.Warn("telegram: опрос", "err", err, "пауза", wait)
-			select {
-			case <-ctx.Done():
+			delay := b.retry("poll", err, failures)
+			failures++
+			if !sleepContext(ctx, delay) {
 				return
-			case <-time.After(wait):
 			}
 			continue
 		}
+		failures = 0
+		b.success("poll")
 		for _, u := range ups {
 			if u.ID > b.lastUpdate {
 				b.lastUpdate = u.ID

@@ -15,6 +15,7 @@ var ErrNoSelfService = errors.New("самообслуживание для эт�
 
 // PortalDevice — устройство глазами его владельца: без ключей и служебных полей.
 type PortalDevice struct {
+	HasKey      bool
 	ID          int64
 	Name        string
 	Preset      string
@@ -36,7 +37,23 @@ type PortalGroup struct {
 	Devices   []PortalDevice
 	// Retired — сервер выведен из парка: конфиги этой группы больше не подключатся, и портал
 	// их не показывает вовсе (SPEC FR-10.6) — мёртвый QR хуже, чем его отсутствие.
-	Retired bool
+	Retired  bool
+	Archived bool
+}
+
+// EndpointsFor возвращает варианты только с интерфейса выбранного устройства.
+func (p PortalPage) EndpointsFor(id int64) []store.Endpoint {
+	for _, g := range p.Groups {
+		if g.Archived || g.Retired {
+			continue
+		}
+		for _, d := range g.Devices {
+			if d.ID == id {
+				return g.Endpoints
+			}
+		}
+	}
+	return nil
 }
 
 // PortalPage — всё, что показывает страница пользователя.
@@ -101,7 +118,7 @@ func (h *Hub) Portal(ctx context.Context, u store.User) (PortalPage, error) {
 	byIface := map[int64][]PortalDevice{}
 	for _, d := range devices {
 		pd := PortalDevice{
-			ID: d.ID, Name: d.Name, Preset: d.Preset, Address: d.Address,
+			ID: d.ID, HasKey: d.HasKey(), Name: d.Name, Preset: d.Preset, Address: d.Address,
 			Online: d.Online(), OnInterface: d.OnInterface, Disabled: d.Status != "active",
 			LastSeen: d.LastHandshake, Rx24: d.Rx24, Tx24: d.Tx24,
 		}
@@ -121,9 +138,9 @@ func (h *Hub) Portal(ctx context.Context, u store.User) (PortalPage, error) {
 		}
 		page.Groups = append(page.Groups, PortalGroup{
 			Interface: iface.Name, Title: title, Endpoints: clientconf.Endpoints(iface), Devices: list,
-			Retired: retired[iface.ServerID],
+			Retired: retired[iface.ServerID], Archived: iface.Archived(),
 		})
-		if retired[iface.ServerID] {
+		if retired[iface.ServerID] || iface.Archived() {
 			continue
 		}
 		if page.AddIface == 0 && (iface.ID == u.DefaultInterfaceID || len(page.Groups) == 1) {
@@ -164,7 +181,7 @@ func (h *Hub) PortalAddDevice(ctx context.Context, u store.User, name, preset st
 	// Тем же порядком отклоняется наблюдаемый интерфейс: он и не предлагался, но форму
 	// можно подделать, а устройство на нём получит конфиг, который не подключится.
 	if iface != 0 {
-		i, err := h.Interface(ctx, iface)
+		i, err := h.activeInterface(ctx, iface)
 		if err != nil {
 			return store.Device{}, err
 		}

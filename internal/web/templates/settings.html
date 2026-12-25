@@ -9,6 +9,7 @@
       <a class="btn btn--sm" href="#login">Вход</a>
       <a class="btn btn--sm" href="#backup">Копии</a>
       <a class="btn btn--sm" href="#notify">Оповещения</a>
+      <a class="btn btn--sm" href="/settings/traffic">Ограничения трафика</a>
       <a class="btn btn--sm" href="#about">О панели</a>
     </div>
   </div>
@@ -110,9 +111,15 @@
       <section class="card" id="notify">
         <div class="card__head">
           <h2 class="card__title">Оповещения в Telegram</h2>
-          <span class="pill {{if .BotOn}}pill--ok{{else}}pill--warn{{end}} push">{{if .BotOn}}бот на связи{{else}}токен не задан{{end}}</span>
+          <span class="pill {{if .BotState.Ready}}pill--ok{{else}}pill--warn{{end}} push">{{if .BotOn}}{{.BotState.Label}}{{else}}токен не задан{{end}}</span>
         </div>
-        <p class="card__say">{{if .BotOn}}События уходят в личку администратора. Команды бота — /status, /online, /server, /help.{{else}}Оповещатель выключен: токен и получатели живут в <span class="mono">/etc/awgdash/awgdash.env</span>.{{end}}</p>
+        {{if .BotOn}}
+        {{with .BotState.Problem}}<p class="card__say">{{.}}{{if not $.BotState.Next.IsZero}} · повтор {{when $.BotState.Next}}{{end}}</p>{{end}}
+        <p class="card__say">В очереди {{.PendingCount}}{{if not .OldestPending.IsZero}} · старейшее ждёт {{age .OldestPending}}{{end}}.
+          {{if not .BotState.LastPoll.IsZero}}Последний опрос {{when .BotState.LastPoll}}.{{end}}
+          {{if not .BotState.LastSend.IsZero}}Последняя отправка {{when .BotState.LastSend}}.{{end}}</p>
+        <p class="card__say">Команды бота — /status, /online, /server, /help.</p>
+        {{else}}<p class="card__say">Оповещатель выключен. Токен и получатели хранятся в <span class="mono">/etc/awgdash/awgdash.env</span>.</p>{{end}}
         <form class="form" method="post" action="/settings/notify">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <label class="check wide"><input type="checkbox" name="enabled" {{if .Notify.Enabled}}checked{{end}}> сообщать о событиях</label>
@@ -143,7 +150,7 @@
           <span class="pill {{if .Backup.Enabled}}pill--ok{{else}}pill--warn{{end}} push">{{if .Backup.Enabled}}включены{{else}}выключены{{end}}</span>
         </div>
         {{if .Backup.Enabled}}
-        <p class="card__say">Шифруются на ключ <span class="mono">{{.Backup.Recipient}}</span>: расшифровать можно только приватным ключом из менеджера паролей. Ежедневно в 03:30 и через пять минут после изменений{{if .Backup.ToTelegram}}, файлом в Telegram{{end}}; полная — по воскресеньям.</p>
+        <p class="card__say">Шифруются на ключ <span class="mono">{{.Backup.Recipient}}</span>: расшифровать можно только приватным ключом из менеджера паролей. Ежедневно в 03:30 и через пять минут после изменений; полная — по воскресеньям.{{if .Backup.ToTelegram}} Ежедневная уходит файлом в Telegram.{{end}}</p>
         <form method="post" action="/settings/backup/now">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <input type="hidden" name="kind" value="config">

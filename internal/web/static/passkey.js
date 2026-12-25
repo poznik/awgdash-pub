@@ -122,7 +122,7 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
+  function setupPasskeys() {
     var loginBtn = document.getElementById('passkey-login');
     var regBtn = document.getElementById('passkey-register');
     var note = document.getElementById('passkey-note');
@@ -137,9 +137,12 @@
       loginBtn.hidden = false;
       loginBtn.addEventListener('click', function () { login(loginBtn, note); });
     }
-    if (regBtn) {
+    if (regBtn && !regBtn.dataset.ready) {
+      regBtn.dataset.ready='1';
       regBtn.hidden = false;
       regBtn.addEventListener('click', function () { register(regBtn, note); });
     }
-  });
+  }
+  document.addEventListener('DOMContentLoaded',setupPasskeys);
+  document.addEventListener('panel-login',setupPasskeys);
 })();
