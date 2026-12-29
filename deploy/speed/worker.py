@@ -87,8 +87,14 @@ def qdiscs(dev):
 
 
 def ifb():
-    return next((d for d in json.loads(run('ip', '-j', '-d', 'link', 'show', 'type', 'ifb'))
-                 if d['ifname'] == IFB), None)
+    # До загрузки модуля ifb команда ip -j link show type ifb может вернуть [{}, ...].
+    index = next((i for i, name in socket.if_nameindex() if name == IFB), None)
+    if index is None:
+        return None
+    link, = json.loads(run('ip', '-j', '-d', 'link', 'show', 'dev', IFB))
+    require(link.get('ifname') == IFB and link.get('ifindex') == index
+            and link.get('linkinfo', {}).get('info_kind') == 'ifb', 'foreign IFB')
+    return link
 
 
 def priority(addr):
